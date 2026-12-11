@@ -1,0 +1,6 @@
+{
+  "name": "AUTO GARAGE PRO",
+  "description": "ระบบบริหารจัดการอู่ซ่อมรถยนต์ เคาะตัวถัง พ่นสี และเคลมประกันภัยครบวงจร",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Organization-scoped garage media (vehicle photos, damage evidence, QC, payment slips)
+    match /orgs/{organizationId}/{branchId}/{category}/{fileName} {
+      allow read: if request.auth != null
+                  && request.auth.token.email_verified == true;
+
+      allow write: if request.auth != null
+                   && request.auth.token.email_verified == true
+                   && request.resource != null
+                   && request.resource.size <= 10 * 1024 * 1024
+                   && request.resource.contentType.matches('image/(jpeg|png|webp|gif)|application/pdf');
+    }
+  }
+}

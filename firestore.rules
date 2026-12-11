@@ -1,0 +1,865 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1 / Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Phase 3: Hardened Global Helpers (Zero-Trust RBAC + Eight Pillars)
+    // ------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn() && request.auth.token.email == 'nnatthida642@gmail.com';
+    }
+
+    function hasUserProfile() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function callerProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isOrgMember(orgId) {
+      return isBootstrapAdmin() || (
+        isSignedIn() &&
+        isValidId(orgId) &&
+        hasUserProfile() &&
+        callerProfile().organizationId == orgId &&
+        callerProfile().status == 'active' &&
+        callerProfile().isDeleted == false
+      );
+    }
+
+    function isOrgStaff(orgId) {
+      return isBootstrapAdmin() || (
+        isOrgMember(orgId) &&
+        callerProfile().role in [
+          'super_admin', 'owner', 'manager', 'service_advisor', 'estimator',
+          'insurance_officer', 'mechanic', 'body_tech', 'painter',
+          'qc_inspector', 'warehouse', 'purchasing', 'accounting'
+        ]
+      );
+    }
+
+    function isAdminOrOwner(orgId) {
+      return isBootstrapAdmin() || (
+        isOrgMember(orgId) &&
+        callerProfile().role in ['super_admin', 'owner', 'manager']
+      );
+    }
+
+    function hasBranchAccess(orgId, branchId) {
+      return isAdminOrOwner(orgId) || (
+        isOrgStaff(orgId) &&
+        isValidId(branchId) &&
+        (callerProfile().branchId == 'all' || callerProfile().branchId == branchId)
+      );
+    }
+
+    function isStaffRoleGroup(orgId, allowedRoles) {
+      return isAdminOrOwner(orgId) || (
+        isOrgStaff(orgId) &&
+        callerProfile().role in allowedRoles
+      );
+    }
+
+    function isValidText(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // Core Envelope Validator (Anti-Update-Gap + Temporal + Identity)
+    function isValidEnvelope(data) {
+      return data.keys().hasAll([
+        'id', 'organizationId', 'branchId',
+        'createdAt', 'createdBy', 'updatedAt', 'updatedBy',
+        'status', 'isDeleted'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.organizationId) &&
+      isValidId(data.branchId) &&
+      data.createdAt is timestamp &&
+      isValidId(data.createdBy) &&
+      data.updatedAt is timestamp &&
+      isValidId(data.updatedBy) &&
+      data.status is string && data.status.size() >= 1 && data.status.size() <= 64 &&
+      data.isDeleted is bool;
+    }
+
+    function isCreateIntegrity() {
+      return incoming().createdBy == request.auth.uid &&
+             incoming().updatedBy == request.auth.uid &&
+             incoming().createdAt == request.time &&
+             incoming().updatedAt == request.time;
+    }
+
+    function isUpdateIntegrity() {
+      return incoming().id == existing().id &&
+             incoming().organizationId == existing().organizationId &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().createdBy == existing().createdBy &&
+             incoming().updatedBy == request.auth.uid &&
+             incoming().updatedAt == request.time;
+    }
+
+    function isNotTerminal() {
+      return !(existing().status in ['closed', 'cancelled', 'posted', 'voided']);
+    }
+
+    // Strict Validation Blueprints per Domain Group
+    function isValidOrganization(data) {
+      return data.keys().hasAll(['id', 'name', 'status', 'isDeleted', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy']) &&
+             data.keys().hasOnly([
+               'id', 'name', 'taxId', 'phone', 'email', 'address', 'logoUrl',
+               'vatRate', 'currency', 'timezone', 'dateCalendar',
+               'status', 'isDeleted', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
+             ]) &&
+             isValidId(data.id) &&
+             isValidText(data.name, 200) && data.name.size() >= 1 &&
+             (!('taxId' in data) || isValidText(data.taxId, 32)) &&
+             (!('phone' in data) || isValidText(data.phone, 32)) &&
+             (!('email' in data) || isValidText(data.email, 160)) &&
+             (!('address' in data) || isValidText(data.address, 500)) &&
+             (!('logoUrl' in data) || isValidText(data.logoUrl, 1000)) &&
+             (!('vatRate' in data) || (data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 30)) &&
+             (!('currency' in data) || isValidText(data.currency, 8)) &&
+             (!('timezone' in data) || isValidText(data.timezone, 64)) &&
+             (!('dateCalendar' in data) || data.dateCalendar in ['BE', 'AD']) &&
+             data.status in ['active', 'inactive'] &&
+             data.isDeleted is bool &&
+             data.createdAt is timestamp && isValidId(data.createdBy) &&
+             data.updatedAt is timestamp && isValidId(data.updatedBy);
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+        'id', 'organizationId', 'branchId', 'email', 'displayName', 'role',
+        'status', 'isDeleted', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'organizationId', 'branchId', 'email', 'displayName', 'photoURL',
+        'role', 'status', 'isDeleted', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'
+      ]) &&
+      isValidEnvelope(data) &&
+      isValidText(data.email, 160) &&
+      isValidText(data.displayName, 160) &&
+      (!('photoURL' in data) || isValidText(data.photoURL, 1000)) &&
+      data.role in [
+        'super_admin', 'owner', 'manager', 'service_advisor', 'estimator',
+        'insurance_officer', 'mechanic', 'body_tech', 'painter',
+        'qc_inspector', 'warehouse', 'purchasing', 'accounting', 'customer'
+      ] &&
+      data.status in ['active', 'pending', 'suspended'];
+    }
+
+    function isValidOperationalPayload(data) {
+      return isValidEnvelope(data) &&
+             (!('searchNormalized' in data) || isValidText(data.searchNormalized, 600)) &&
+             (!('notes' in data) || isValidText(data.notes, 2000));
+    }
+
+    function isValidPortalPublicView(data) {
+      return data.keys().hasAll([
+        'id', 'organizationId', 'jobId', 'jobNumber', 'workflowStatus',
+        'progressPercent', 'revoked', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'organizationId', 'jobId', 'jobNumber', 'maskedPlate',
+        'vehicleSummary', 'workflowStatus', 'progressPercent',
+        'estimatedFinishDate', 'publicPhotos', 'quotationSummary',
+        'revoked', 'expiresAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id.size() >= 24 &&
+      isValidId(data.organizationId) &&
+      isValidId(data.jobId) &&
+      isValidText(data.jobNumber, 64) &&
+      (!('maskedPlate' in data) || isValidText(data.maskedPlate, 32)) &&
+      (!('vehicleSummary' in data) || isValidText(data.vehicleSummary, 160)) &&
+      isValidText(data.workflowStatus, 64) &&
+      data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100 &&
+      (!('estimatedFinishDate' in data) || isValidText(data.estimatedFinishDate, 32)) &&
+      (!('publicPhotos' in data) || (data.publicPhotos is list && data.publicPhotos.size() <= 20)) &&
+      (!('quotationSummary' in data) || data.quotationSummary is map) &&
+      data.revoked is bool &&
+      (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+      data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Organization, Branch, Users & RBAC Collections
+    // ------------------------------------------------------------------
+    match /organizations/{organizationId} {
+      allow get: if isValidId(organizationId) && isOrgMember(organizationId);
+      allow list: if isSignedIn() && (isBootstrapAdmin() || (hasUserProfile() && resource.data.id == callerProfile().organizationId));
+      allow create: if isSignedIn() && isValidId(organizationId) && isValidOrganization(incoming()) && isCreateIntegrity() && isBootstrapAdmin();
+      allow update: if isSignedIn() && isValidId(organizationId) && isValidOrganization(incoming()) &&
+                    incoming().id == existing().id &&
+                    incoming().createdAt == existing().createdAt &&
+                    incoming().createdBy == existing().createdBy &&
+                    incoming().updatedBy == request.auth.uid &&
+                    incoming().updatedAt == request.time &&
+                    isAdminOrOwner(organizationId);
+      allow delete: if false;
+    }
+
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && isOrgMember(existing().organizationId);
+      allow list: if isSignedIn() && isOrgMember(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(branchId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() && isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(branchId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() && isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(branchId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /users/{userId} {
+      // PII Isolation: strictly owner or org admin/owner
+      allow get: if isValidId(userId) && isSignedIn() && (
+        request.auth.uid == userId ||
+        isAdminOrOwner(existing().organizationId)
+      );
+      allow list: if isSignedIn() && (
+        isBootstrapAdmin() ||
+        resource.data.id == request.auth.uid ||
+        isAdminOrOwner(resource.data.organizationId)
+      );
+      allow create: if isSignedIn() && isValidId(userId) && userId == request.auth.uid &&
+                    isValidUserAccount(incoming()) && isCreateIntegrity() && (
+                      (isBootstrapAdmin() && incoming().role == 'super_admin' && incoming().status == 'active') ||
+                      (incoming().role == 'customer' && incoming().status in ['active', 'pending'])
+                    );
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserAccount(incoming()) && isUpdateIntegrity() && (
+        // Self can update displayName/photoURL only (no role/status/branch escalation)
+        (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt', 'updatedBy'])) ||
+        // Admin/Owner can manage roles, branch, and status
+        isAdminOrOwner(existing().organizationId)
+      );
+      allow delete: if isValidId(userId) && isAdminOrOwner(existing().organizationId) && userId != request.auth.uid;
+    }
+
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(roleId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() && isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(roleId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() && isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(roleId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /permissions/{permissionId} {
+      allow get: if isValidId(permissionId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(permissionId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() && isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(permissionId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() && isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(permissionId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /employees/{employeeId} {
+      // Compensation/HR records: staff read basic or admin/owner full
+      allow get: if isValidId(employeeId) && (isAdminOrOwner(existing().organizationId) || (isOrgStaff(existing().organizationId) && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(employeeId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() && isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(employeeId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() && isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(employeeId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // ------------------------------------------------------------------
+    // CRM & Vehicle Registry
+    // ------------------------------------------------------------------
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(customerId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['service_advisor', 'estimator', 'insurance_officer', 'accounting']) &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(customerId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['service_advisor', 'estimator', 'insurance_officer', 'accounting']) &&
+                    hasBranchAccess(existing().organizationId, existing().branchId);
+      allow delete: if isValidId(customerId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(vehicleId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId) && hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(vehicleId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow delete: if isValidId(vehicleId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /appointments/{appointmentId} {
+      allow get: if isValidId(appointmentId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(appointmentId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(appointmentId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId) && (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if isValidId(appointmentId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /vehicle_checkins/{checkinId} {
+      allow get: if isValidId(checkinId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(checkinId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(checkinId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId) && (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if isValidId(checkinId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /damage_reports/{reportId} {
+      allow get: if isValidId(reportId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(reportId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(reportId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId);
+      allow delete: if isValidId(reportId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // ------------------------------------------------------------------
+    // Insurance Claims & Quotations
+    // ------------------------------------------------------------------
+    match /insurance_companies/{companyId} {
+      allow get: if isValidId(companyId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(companyId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['insurance_officer', 'estimator', 'accounting']);
+      allow update: if isSignedIn() && isValidId(companyId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['insurance_officer', 'estimator', 'accounting']);
+      allow delete: if isValidId(companyId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /insurance_claims/{claimId} {
+      allow get: if isValidId(claimId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(claimId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['insurance_officer', 'estimator', 'service_advisor']) &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(claimId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['insurance_officer', 'estimator', 'accounting']) &&
+                    (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if isValidId(claimId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /claim_approvals/{approvalId} {
+      allow get: if isValidId(approvalId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(approvalId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['insurance_officer', 'estimator']);
+      allow update: if isSignedIn() && isValidId(approvalId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['insurance_officer', 'estimator']);
+      allow delete: if isValidId(approvalId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /quotations/{quotationId} {
+      allow get: if isValidId(quotationId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(quotationId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['estimator', 'service_advisor', 'insurance_officer']) &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(quotationId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['estimator', 'service_advisor', 'insurance_officer', 'accounting']) &&
+                    (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if isValidId(quotationId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /quotation_items/{itemId} {
+      allow get: if isValidId(itemId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(itemId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['estimator', 'service_advisor', 'insurance_officer']);
+      allow update: if isSignedIn() && isValidId(itemId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['estimator', 'service_advisor', 'insurance_officer']);
+      allow delete: if isValidId(itemId) && isStaffRoleGroup(existing().organizationId, ['estimator', 'service_advisor']);
+    }
+
+    match /quotation_revisions/{revisionId} {
+      allow get: if isValidId(revisionId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(revisionId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['estimator', 'service_advisor', 'insurance_officer']);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Job Orders, 26-Step Workflow, Technicians & Photos
+    // ------------------------------------------------------------------
+    match /job_orders/{jobId} {
+      allow get: if isValidId(jobId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(jobId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(jobId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId) && (
+                      isAdminOrOwner(existing().organizationId) ||
+                      (isNotTerminal() && isOrgStaff(existing().organizationId))
+                    );
+      allow delete: if isValidId(jobId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /job_tasks/{taskId} {
+      allow get: if isValidId(taskId) && hasBranchAccess(existing().organizationId, existing().branchId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(taskId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(taskId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId);
+      allow delete: if isValidId(taskId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /job_status_history/{historyId} {
+      allow get: if isValidId(historyId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(historyId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /job_photos/{photoId} {
+      allow get: if isValidId(photoId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(photoId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(photoId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId);
+      allow delete: if isValidId(photoId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /technician_time_logs/{logId} {
+      allow get: if isValidId(logId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(logId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    hasBranchAccess(incoming().organizationId, incoming().branchId);
+      allow update: if isSignedIn() && isValidId(logId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    hasBranchAccess(existing().organizationId, existing().branchId);
+      allow delete: if isValidId(logId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // ------------------------------------------------------------------
+    // Paint & Repair Bays
+    // ------------------------------------------------------------------
+    match /paint_codes/{codeId} {
+      allow get: if isValidId(codeId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(codeId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['painter', 'estimator', 'warehouse']);
+      allow update: if isSignedIn() && isValidId(codeId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['painter', 'estimator', 'warehouse']);
+      allow delete: if isValidId(codeId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /paint_formulas/{formulaId} {
+      allow get: if isValidId(formulaId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(formulaId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['painter', 'estimator']);
+      allow update: if isSignedIn() && isValidId(formulaId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['painter', 'estimator']);
+      allow delete: if isValidId(formulaId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /paint_usage/{usageId} {
+      allow get: if isValidId(usageId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(usageId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['painter', 'body_tech', 'warehouse']);
+      allow update: if isSignedIn() && isValidId(usageId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(usageId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /paint_booths/{boothId} {
+      allow get: if isValidId(boothId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(boothId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['painter', 'service_advisor']);
+      allow update: if isSignedIn() && isValidId(boothId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['painter', 'service_advisor']);
+      allow delete: if isValidId(boothId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /repair_bays/{bayId} {
+      allow get: if isValidId(bayId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(bayId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(bayId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if isValidId(bayId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // ------------------------------------------------------------------
+    // Inventory, Warehouses, Purchasing & Suppliers
+    // ------------------------------------------------------------------
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(productId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['warehouse', 'purchasing', 'accounting']);
+      allow update: if isSignedIn() && isValidId(productId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['warehouse', 'purchasing', 'accounting']);
+      allow delete: if isValidId(productId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /warehouses/{warehouseId} {
+      allow get: if isValidId(warehouseId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(warehouseId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(warehouseId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(warehouseId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /stock_balances/{balanceId} {
+      allow get: if isValidId(balanceId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(balanceId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['warehouse', 'purchasing']);
+      allow update: if isSignedIn() && isValidId(balanceId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    incoming().quantityOnHand >= 0 &&
+                    isStaffRoleGroup(existing().organizationId, ['warehouse', 'purchasing', 'mechanic', 'body_tech', 'painter']);
+      allow delete: if isValidId(balanceId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /stock_movements/{movementId} {
+      allow get: if isValidId(movementId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(movementId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /stock_reservations/{reservationId} {
+      allow get: if isValidId(reservationId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(reservationId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(reservationId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['warehouse', 'purchasing']);
+      allow delete: if isValidId(reservationId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /stock_counts/{countId} {
+      allow get: if isValidId(countId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(countId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['warehouse', 'accounting']);
+      allow update: if isSignedIn() && isValidId(countId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['warehouse', 'accounting']);
+      allow delete: if isValidId(countId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(supplierId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['purchasing', 'warehouse', 'accounting']);
+      allow update: if isSignedIn() && isValidId(supplierId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['purchasing', 'warehouse', 'accounting']);
+      allow delete: if isValidId(supplierId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /purchase_requests/{prId} {
+      allow get: if isValidId(prId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(prId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(prId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['purchasing', 'warehouse']);
+      allow delete: if isValidId(prId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /purchase_orders/{poId} {
+      allow get: if isValidId(poId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(poId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['purchasing', 'accounting']);
+      allow update: if isSignedIn() && isValidId(poId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['purchasing', 'warehouse', 'accounting']) &&
+                    (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if isValidId(poId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /goods_receipts/{grId} {
+      allow get: if isValidId(grId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(grId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['warehouse', 'purchasing']);
+      allow update: if isSignedIn() && isValidId(grId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /supplier_payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isStaffRoleGroup(existing().organizationId, ['accounting', 'purchasing']);
+      allow list: if isSignedIn() && isStaffRoleGroup(resource.data.organizationId, ['accounting', 'purchasing']);
+      allow create: if isSignedIn() && isValidId(paymentId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting']);
+      allow update: if isSignedIn() && isValidId(paymentId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // QC, Rework, Delivery & Warranty
+    // ------------------------------------------------------------------
+    match /qc_inspections/{qcId} {
+      allow get: if isValidId(qcId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(qcId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['qc_inspector', 'service_advisor']);
+      allow update: if isSignedIn() && isValidId(qcId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['qc_inspector']);
+      allow delete: if isValidId(qcId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /rework_orders/{reworkId} {
+      allow get: if isValidId(reworkId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(reworkId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['qc_inspector', 'service_advisor']);
+      allow update: if isSignedIn() && isValidId(reworkId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if isValidId(reworkId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /vehicle_deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(deliveryId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['service_advisor', 'qc_inspector', 'accounting']);
+      allow update: if isSignedIn() && isValidId(deliveryId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /warranties/{warrantyId} {
+      allow get: if isValidId(warrantyId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(warrantyId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['service_advisor', 'qc_inspector']);
+      allow update: if isSignedIn() && isValidId(warrantyId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(warrantyId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // ------------------------------------------------------------------
+    // Accounting & Finance (Terminal-Locked Approved Docs)
+    // ------------------------------------------------------------------
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(invoiceId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting', 'service_advisor', 'estimator']);
+      allow update: if isSignedIn() && isValidId(invoiceId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['accounting']) &&
+                    (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if false;
+    }
+
+    match /receipts/{receiptId} {
+      allow get: if isValidId(receiptId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(receiptId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting', 'service_advisor']);
+      allow update: if isSignedIn() && isValidId(receiptId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(paymentId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting', 'service_advisor']);
+      allow update: if isSignedIn() && isValidId(paymentId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['accounting']) &&
+                    (isNotTerminal() || isAdminOrOwner(existing().organizationId));
+      allow delete: if false;
+    }
+
+    match /billing_notes/{noteId} {
+      allow get: if isValidId(noteId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(noteId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting', 'insurance_officer']);
+      allow update: if isSignedIn() && isValidId(noteId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /credit_notes/{noteId} {
+      allow get: if isValidId(noteId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(noteId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting']);
+      allow update: if isSignedIn() && isValidId(noteId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isStaffRoleGroup(existing().organizationId, ['accounting']);
+      allow list: if isSignedIn() && isStaffRoleGroup(resource.data.organizationId, ['accounting']);
+      allow create: if isSignedIn() && isValidId(expenseId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isStaffRoleGroup(incoming().organizationId, ['accounting']);
+      allow update: if isSignedIn() && isValidId(expenseId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isStaffRoleGroup(existing().organizationId, ['accounting']);
+      allow delete: if isValidId(expenseId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // ------------------------------------------------------------------
+    // Equipment, Feedback, Messaging, Notifications, Portal & System
+    // ------------------------------------------------------------------
+    match /tools_equipment/{toolId} {
+      allow get: if isValidId(toolId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(toolId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(toolId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if isValidId(toolId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /maintenance_records/{recordId} {
+      allow get: if isValidId(recordId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(recordId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(recordId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(recordId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /customer_feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(feedbackId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgMember(incoming().organizationId);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /customer_messages/{messageId} {
+      allow get: if isValidId(messageId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(messageId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgMember(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(messageId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isOrgMember(existing().organizationId);
+      allow list: if isSignedIn() && isOrgMember(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(notificationId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(notificationId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgMember(existing().organizationId) &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'readAt', 'updatedAt', 'updatedBy']);
+      allow delete: if isValidId(notificationId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /notification_logs/{logId} {
+      allow get: if isValidId(logId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(logId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(logId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /line_connections/{connectionId} {
+      allow get: if isValidId(connectionId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(connectionId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(connectionId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if isValidId(connectionId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /customer_portal_tokens/{tokenId} {
+      allow get: if isValidId(tokenId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(tokenId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(tokenId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if isValidId(tokenId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    // Sanitized non-PII portal snapshot: get by unguessable >=24-char token only, never list
+    match /portal_public_views/{tokenId} {
+      allow get: if isValidId(tokenId) && tokenId.size() >= 24 && existing().revoked == false &&
+                 (!('expiresAt' in existing()) || request.time < existing().expiresAt);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(tokenId) && tokenId.size() >= 24 && isValidPortalPublicView(incoming()) &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(tokenId) && tokenId.size() >= 24 && isValidPortalPublicView(incoming()) &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if isValidId(tokenId) && isAdminOrOwner(existing().organizationId);
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdminOrOwner(existing().organizationId);
+      allow list: if isSignedIn() && isAdminOrOwner(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(logId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgMember(incoming().organizationId);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /document_sequences/{seqId} {
+      allow get: if isValidId(seqId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(seqId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(seqId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isOrgStaff(existing().organizationId);
+      allow delete: if false;
+    }
+
+    match /document_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && isOrgStaff(existing().organizationId);
+      allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(snapshotId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isOrgStaff(incoming().organizationId);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && isOrgMember(existing().organizationId);
+      allow list: if isSignedIn() && isOrgMember(resource.data.organizationId);
+      allow create: if isSignedIn() && isValidId(settingId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
+                    isAdminOrOwner(incoming().organizationId);
+      allow update: if isSignedIn() && isValidId(settingId) && isValidOperationalPayload(incoming()) && isUpdateIntegrity() &&
+                    isAdminOrOwner(existing().organizationId);
+      allow delete: if false;
+    }
+  }
+}
