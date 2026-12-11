@@ -71,6 +71,35 @@ async function verifyFirebaseBearer(req: RawBodyRequest, res: Response, next: Ne
   }
 }
 
+function getFlexThemeColors(statusKeyOrLabel: string): {
+  headerBg: string;
+  accentHex: string;
+  badgeBg: string;
+  badgeText: string;
+  progressHex: string;
+} {
+  const s = statusKeyOrLabel.toLowerCase();
+  if (s.includes('rework') || s.includes('แก้ไข')) {
+    return { headerBg: '#B91C1C', accentHex: '#DC2626', badgeBg: '#FEE2E2', badgeText: '#B91C1C', progressHex: '#EF4444' };
+  }
+  if (s.includes('ready') || s.includes('deliver') || s.includes('closed') || s.includes('wash') || s.includes('ส่งมอบ') || s.includes('ล้าง')) {
+    return { headerBg: '#15803D', accentHex: '#16A34A', badgeBg: '#DCFCE7', badgeText: '#15803D', progressHex: '#22C55E' };
+  }
+  if (s.includes('qc') || s.includes('reassembly') || s.includes('คุณภาพ') || s.includes('ประกอบ')) {
+    return { headerBg: '#0F766E', accentHex: '#0D9488', badgeBg: '#CCFBF1', badgeText: '#0F766E', progressHex: '#14B8A6' };
+  }
+  if (s.includes('paint') || s.includes('putty') || s.includes('sand') || s.includes('primer') || s.includes('coat') || s.includes('bak') || s.includes('polish') || s.includes('สี') || s.includes('อบ') || s.includes('โป๊ว')) {
+    return { headerBg: '#BE185D', accentHex: '#DB2777', badgeBg: '#FCE7F3', badgeText: '#BE185D', progressHex: '#EC4899' };
+  }
+  if (s.includes('body') || s.includes('weld') || s.includes('disassembl') || s.includes('เคาะ') || s.includes('ถอด')) {
+    return { headerBg: '#5B21B6', accentHex: '#7C3AED', badgeBg: '#EDE9FE', badgeText: '#5B21B6', progressHex: '#8B5CF6' };
+  }
+  if (s.includes('wait') || s.includes('estimat') || s.includes('approv') || s.includes('รอ') || s.includes('ประเมิน') || s.includes('อนุมัติ')) {
+    return { headerBg: '#B45309', accentHex: '#D97706', badgeBg: '#FEF3C7', badgeText: '#B45309', progressHex: '#F59E0B' };
+  }
+  return { headerBg: '#0369A1', accentHex: '#0284C7', badgeBg: '#E0F2FE', badgeText: '#0369A1', progressHex: '#0EA5E9' };
+}
+
 function buildLineFlexMessage(payload: {
   title: string;
   jobNumber: string;
@@ -83,19 +112,20 @@ function buildLineFlexMessage(payload: {
   imageUrl?: string;
 }) {
   const safeProgress = Math.max(0, Math.min(100, Math.round(payload.progressPercent)));
+  const theme = getFlexThemeColors(payload.statusLabel);
   const flexContents: Record<string, unknown> = {
     type: 'bubble',
     size: 'mega',
     header: {
       type: 'box',
       layout: 'vertical',
-      backgroundColor: '#0F172A',
+      backgroundColor: theme.headerBg,
       paddingAll: '16px',
       contents: [
         {
           type: 'text',
           text: 'AUTO GARAGE PRO',
-          color: '#38BDF8',
+          color: '#E0F2FE',
           size: 'xs',
           weight: 'bold',
         },
@@ -117,7 +147,44 @@ function buildLineFlexMessage(payload: {
       contents: [
         {
           type: 'box',
+          layout: 'vertical',
+          backgroundColor: theme.badgeBg,
+          cornerRadius: '8px',
+          paddingAll: '10px',
+          spacing: 'xs',
+          contents: [
+            {
+              type: 'box',
+              layout: 'horizontal',
+              contents: [
+                { type: 'text', text: payload.statusLabel, size: 'xs', weight: 'bold', color: theme.badgeText, flex: 3, wrap: true },
+                { type: 'text', text: `${safeProgress}%`, size: 'sm', weight: 'bold', color: theme.badgeText, flex: 1, align: 'end' },
+              ],
+            },
+            {
+              type: 'box',
+              layout: 'vertical',
+              backgroundColor: '#FFFFFF',
+              height: '6px',
+              cornerRadius: '3px',
+              contents: [
+                {
+                  type: 'box',
+                  layout: 'vertical',
+                  width: `${Math.max(4, safeProgress)}%`,
+                  height: '6px',
+                  backgroundColor: theme.progressHex,
+                  cornerRadius: '3px',
+                  contents: [],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'box',
           layout: 'horizontal',
+          margin: 'sm',
           contents: [
             { type: 'text', text: 'เลขที่ใบงาน', size: 'xs', color: '#64748B', flex: 2 },
             { type: 'text', text: payload.jobNumber, size: 'xs', weight: 'bold', color: '#0F172A', flex: 3, align: 'end' },
@@ -129,14 +196,6 @@ function buildLineFlexMessage(payload: {
           contents: [
             { type: 'text', text: 'รถยนต์ / ทะเบียน', size: 'xs', color: '#64748B', flex: 2 },
             { type: 'text', text: `${payload.plateNumber} · ${payload.vehicleSummary}`, size: 'xs', color: '#0F172A', flex: 3, align: 'end', wrap: true },
-          ],
-        },
-        {
-          type: 'box',
-          layout: 'horizontal',
-          contents: [
-            { type: 'text', text: 'สถานะล่าสุด', size: 'xs', color: '#64748B', flex: 2 },
-            { type: 'text', text: `${payload.statusLabel} (${safeProgress}%)`, size: 'xs', weight: 'bold', color: '#2563EB', flex: 3, align: 'end' },
           ],
         },
         {
@@ -173,7 +232,7 @@ function buildLineFlexMessage(payload: {
         {
           type: 'button',
           style: 'primary',
-          color: '#2563EB',
+          color: theme.accentHex,
           action: {
             type: 'uri',
             label: 'ติดตามสถานะงานซ่อม',
@@ -186,7 +245,7 @@ function buildLineFlexMessage(payload: {
 
   return {
     type: 'flex',
-    altText: `${payload.title} (${payload.jobNumber}) - ${payload.statusLabel}`,
+    altText: `[${payload.statusLabel}] ${payload.plateNumber} (${payload.jobNumber})`,
     contents: flexContents,
   };
 }
@@ -224,7 +283,7 @@ async function createServer() {
     });
   });
 
-  // LINE Official Account Messaging API dispatch (server-side token only)
+  // LINE Official Account Messaging API dispatch (User U..., Group C..., Room R...)
   app.post('/api/line/send', verifyFirebaseBearer, async (req: RawBodyRequest, res: Response) => {
     const channelAccessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN?.trim();
     if (!channelAccessToken) {
@@ -238,7 +297,7 @@ async function createServer() {
     const body = req.body as {
       to?: string;
       idempotencyKey?: string;
-      type?: 'text' | 'flex';
+      type?: 'text' | 'flex' | 'raw_flex';
       text?: string;
       flex?: {
         title: string;
@@ -251,11 +310,16 @@ async function createServer() {
         portalUrl?: string;
         imageUrl?: string;
       };
+      rawFlex?: {
+        type: 'flex';
+        altText: string;
+        contents: Record<string, unknown>;
+      };
     };
 
-    const targetUserId = typeof body.to === 'string' ? body.to.trim() : '';
-    if (!targetUserId || !/^U[0-9a-fA-F]{16,64}$/.test(targetUserId)) {
-      res.status(400).json({ error: 'LINE User ID ไม่ถูกต้อง (ต้องขึ้นต้นด้วย U)' });
+    const targetId = typeof body.to === 'string' ? body.to.trim() : '';
+    if (!targetId || !/^[UCR][0-9a-fA-F]{16,64}$/.test(targetId)) {
+      res.status(400).json({ error: 'LINE ID ไม่ถูกต้อง (ต้องขึ้นต้นด้วย U สำหรับผู้ใช้, C สำหรับกลุ่ม หรือ R สำหรับห้องแชท)' });
       return;
     }
 
@@ -272,10 +336,23 @@ async function createServer() {
       }
     }
 
-    const messagePayload =
-      body.type === 'flex' && body.flex
-        ? buildLineFlexMessage(body.flex)
-        : { type: 'text', text: String(body.text ?? '').slice(0, 2000) };
+    let messagePayload: Record<string, unknown>;
+    if (body.type === 'raw_flex' && body.rawFlex?.contents) {
+      const containerType = String(body.rawFlex.contents.type || '');
+      if (containerType !== 'bubble' && containerType !== 'carousel') {
+        res.status(400).json({ error: 'รูปแบบ Flex Message ต้องเป็น bubble หรือ carousel เท่านั้น' });
+        return;
+      }
+      messagePayload = {
+        type: 'flex',
+        altText: String(body.rawFlex.altText || 'AUTO GARAGE PRO Status Update').slice(0, 400),
+        contents: body.rawFlex.contents,
+      };
+    } else if (body.type === 'flex' && body.flex) {
+      messagePayload = buildLineFlexMessage(body.flex);
+    } else {
+      messagePayload = { type: 'text', text: String(body.text ?? '').slice(0, 2000) };
+    }
 
     try {
       const lineRes = await fetch('https://api.line.me/v2/bot/message/push', {
@@ -285,7 +362,7 @@ async function createServer() {
           Authorization: `Bearer ${channelAccessToken}`,
         },
         body: JSON.stringify({
-          to: targetUserId,
+          to: targetId,
           messages: [messagePayload],
         }),
       });

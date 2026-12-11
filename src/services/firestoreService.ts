@@ -858,6 +858,19 @@ export async function ensureInitialBootstrap(firebaseUser: User): Promise<{
     }
   }
 
+  if (isOwnerEmail) {
+    try {
+      const { seedDemoGarageData } = await import('./demoSeedService');
+      await seedDemoGarageData({
+        userId: uid,
+        orgId,
+        branchId: DEFAULT_BRANCH_ID,
+      });
+    } catch (seedErr) {
+      console.warn('Initial demo seed skipped:', seedErr);
+    }
+  }
+
   let branches: Branch[] = [];
   if (userProfile && userProfile.role !== 'customer') {
     branches = (await listCollectionDocs<Branch>('branches', orgId, [], 30)).sort((a, b) =>

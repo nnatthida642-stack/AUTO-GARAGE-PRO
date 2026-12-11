@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  Bell, Send, RefreshCw, Settings, Building2, Users, Download, CheckCircle2, MessageSquare,
+  Bell, Send, RefreshCw, Settings, Building2, Users, Download, CheckCircle2, MessageSquare, Database,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { BOOTSTRAP_ADMIN_EMAIL, ROLE_LABELS } from '../lib/constants';
 import { authFetch } from '../lib/firebase';
-import { formatThaiDate, todayBangkokISO } from '../lib/formatters';
+import { formatThaiDate, getWorkflowLabel, todayBangkokISO } from '../lib/formatters';
 import { createAuditDoc, makeDocId, updateAuditDoc } from '../services/firestoreService';
+import { seedDemoGarageData } from '../services/demoSeedService';
 import type {
   Customer,
   JobOrder,
@@ -18,6 +19,7 @@ import type {
   UserAccount,
 } from '../types/garage';
 import { EmptyState, ErrorState, LoadingState } from '../components/common/StateViews';
+import { LineFlexStudio } from '../components/common/LineFlexStudio';
 
 type MsgSettingsMode = 'messages' | 'settings';
 
@@ -80,6 +82,7 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
   // New Branch modal
   const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [branchForm, setBranchForm] = useState({ code: '', name: '', phone: '', address: '', dailyCapacity: 10 });
+  const [seedingDemo, setSeedingDemo] = useState(false);
 
   useEffect(() => {
     setOrgName(organization?.name || '');
@@ -133,7 +136,7 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
                 jobNumber: job.jobNumber,
                 plateNumber: job.plateNumber,
                 vehicleSummary: job.vehicleSummary,
-                statusLabel: job.workflowStep,
+                statusLabel: getWorkflowLabel(job.workflowStep),
                 progressPercent: job.progressPercent,
                 message: lineText,
                 portalUrl: job.portalTokenId ? `${window.location.origin}/?portal=${job.portalTokenId}` : undefined,
@@ -265,6 +268,32 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
     URL.revokeObjectURL(a.href);
   };
 
+  const handleSeedDemoFromSettings = async () => {
+    if (!userProfile) return;
+    setSeedingDemo(true);
+    try {
+      const res = await seedDemoGarageData({
+        userId: userProfile.id,
+        orgId,
+        branchId,
+        forceCheck: true,
+      });
+      if (res.alreadySeeded) {
+        await Swal.fire({ icon: 'info', title: 'มีข้อมูลตัวอย่างในระบบแล้ว', text: 'ข้อมูลตัวอย่างถูกติดตั้งไว้เรียบร้อยแล้ว' });
+      } else {
+        await Swal.fire({
+          icon: 'success',
+          title: `สร้างข้อมูลตัวอย่างสำเร็จ (${res.createdCount} รายการ)`,
+          text: 'ลูกค้า รถยนต์ งานซ่อม 7 สถานะ เคลมประกัน อะไหล่ สูตรสี และบัญชีพร้อมใช้งานแล้ว',
+        });
+      }
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'สร้างข้อมูลตัวอย่างไม่สำเร็จ', text: err instanceof Error ? err.message : '' });
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   if (notificationsState.loading || logsState.loading) {
     return <LoadingState />;
   }
@@ -289,11 +318,13 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
           </div>
         </div>
 
+        <LineFlexStudio jobs={jobsState.data} shopName={organization?.name || 'AUTO GARAGE PRO'} />
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Send LINE OA Box */}
           <form onSubmit={handleSendLine} className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3 text-xs h-fit">
             <h3 className="text-sm font-bold flex items-center gap-2">
-              <MessageSquare className="h-4 w-4 text-[#22C55E]" /> ส่งแจ้งเตือน LINE OA ถึงลูกค้า
+              <MessageSquare className="h-4 w-4 text-[#22C55E]" /> ส่งข้อความด่วน LINE OA (รายบุคคล / กลุ่ม)
             </h3>
             <div>
               <label className="block font-medium mb-1">เลือกจากทะเบียนลูกค้าที่มี LINE ID</label>
@@ -309,8 +340,8 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
               </select>
             </div>
             <div>
-              <label className="block font-medium mb-1">LINE User ID (ขึ้นต้นด้วย U) *</label>
-              <input required value={lineTo} onChange={(e) => setLineTo(e.target.value)} placeholder="Uxxxxxxxx..." className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 font-mono" />
+              <label className="block font-medium mb-1">LINE User ID (U...) หรือ Group ID (C...) *</label>
+              <input required value={lineTo} onChange={(e) => setLineTo(e.target.value)} placeholder="Uxxxxxxxx... หรือ Cxxxxxxxx..." className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 font-mono" />
             </div>
             <div>
               <label className="block font-medium mb-1">แนบ Flex Card จากใบงาน (ไม่บังคับ)</label>
@@ -410,7 +441,17 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
           <h2 className="text-lg font-bold text-[#0F172A] dark:text-white">ตั้งค่าระบบ สาขา และสิทธิ์ผู้ใช้งาน (RBAC 14 บทบาท)</h2>
           <p className="text-xs text-slate-500">จัดการข้อมูลอู่ ภาษีมูลค่าเพิ่ม ปฏิทิน พ.ศ./ค.ศ. สาขา สิทธิ์พนักงาน และสำรองข้อมูล</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {(userProfile?.role === 'super_admin' || userProfile?.role === 'owner' || userProfile?.role === 'manager') && (
+            <button
+              type="button"
+              disabled={seedingDemo}
+              onClick={() => void handleSeedDemoFromSettings()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Database className="h-4 w-4" /> {seedingDemo ? 'กำลังสร้างข้อมูลตัวอย่าง...' : 'สร้างข้อมูลตัวอย่าง (Demo)'}
+            </button>
+          )}
           <button
             onClick={toggleTheme}
             className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium"
