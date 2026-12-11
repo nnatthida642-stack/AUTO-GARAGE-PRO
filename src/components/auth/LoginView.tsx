@@ -73,8 +73,32 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPortal }) => {
           </div>
 
           {authError && (
-            <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-[#EF4444]">
-              {authError}
+            <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-[#EF4444] space-y-2">
+              <div>{authError}</div>
+              {authError.includes('unauthorized-domain') && typeof window !== 'undefined' && (
+                <div className="pt-1 border-t border-red-200 dark:border-red-900/50 text-slate-700 dark:text-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="rounded bg-white dark:bg-slate-800 px-2 py-0.5 font-mono text-[11px]">
+                      {window.location.hostname}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard?.writeText(window.location.hostname)}
+                      className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-0.5 text-[11px] font-medium hover:bg-slate-100"
+                    >
+                      คัดลอกโดเมน
+                    </button>
+                  </div>
+                  <a
+                    href="https://console.firebase.google.com/project/gen-lang-client-0246091065/authentication/settings"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-block text-[#2563EB] underline font-medium"
+                  >
+                    เปิดหน้าตั้งค่า Firebase Authorized Domains →
+                  </a>
+                </div>
+              )}
             </div>
           )}
 

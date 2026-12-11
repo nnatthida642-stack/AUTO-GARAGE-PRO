@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldAlert, LogOut, QrCode } from 'lucide-react';
+import { LogOut, RotateCcw } from 'lucide-react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import type { MenuId } from './types/garage';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import { LoadingState } from './components/common/StateViews';
+import { ErrorState, LoadingState } from './components/common/StateViews';
 import { AppShell } from './components/common/AppShell';
 import { LoginView } from './components/auth/LoginView';
 import { CustomerPortalView } from './components/portal/CustomerPortalView';
@@ -26,10 +26,9 @@ function getInitialPortalToken(): string | null {
 }
 
 const WorkspaceRouter: React.FC = () => {
-  const { authReady, firebaseUser, userProfile, can, logout } = useAuth();
+  const { authReady, firebaseUser, userProfile, authError, can, logout } = useAuth();
   const [activeMenu, setActiveMenu] = useState<MenuId>('dashboard');
   const [portalToken, setPortalToken] = useState<string | null>(() => getInitialPortalToken());
-  const [portalInput, setPortalInput] = useState('');
 
   useEffect(() => {
     if (userProfile && !can(activeMenu, 'view')) {
@@ -71,52 +70,25 @@ const WorkspaceRouter: React.FC = () => {
     return <LoginView onOpenPortal={openPortal} />;
   }
 
-  if (!userProfile || userProfile.status !== 'active' || userProfile.role === 'customer') {
+  if (!userProfile && authError) {
     return (
       <div className="min-h-screen bg-[#F1F5F9] dark:bg-[#0F172A] flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 space-y-5 text-center text-[#0F172A] dark:text-white">
-          <div className="mx-auto h-12 w-12 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-[#F59E0B] flex items-center justify-center">
-            <ShieldAlert className="h-6 w-6" />
-          </div>
-          <div>
-            <h2 className="text-lg font-bold">
-              {userProfile?.status === 'suspended'
-                ? 'บัญชีถูกระงับการใช้งานชั่วคราว'
-                : 'รอการกำหนดสิทธิ์พนักงานในระบบ'}
-            </h2>
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              บัญชี <strong>{firebaseUser.email}</strong> ยังอยู่ในสถานะเริ่มต้น ({userProfile?.role || 'customer'})
-              กรุณาติดต่อผู้ดูแลระบบ (Super Admin) เพื่อกำหนดบทบาทพนักงานและสาขา หรือใช้รหัสติดตามงานซ่อมสำหรับลูกค้าด้านล่าง
-            </p>
-          </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (portalInput.trim().length >= 24) openPortal(portalInput);
-            }}
-            className="flex gap-2 pt-2"
-          >
-            <input
-              value={portalInput}
-              onChange={(e) => setPortalInput(e.target.value)}
-              placeholder="วางรหัส Token ติดตามงานซ่อม (24+ ตัวอักษร)"
-              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs"
-            />
+        <div className="w-full max-w-md space-y-3">
+          <ErrorState message={authError} onRetry={() => window.location.reload()} />
+          <div className="flex justify-center gap-2">
             <button
-              type="submit"
-              className="inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white whitespace-nowrap"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white"
             >
-              <QrCode className="h-3.5 w-3.5" /> ดูสถานะ
+              <RotateCcw className="h-3.5 w-3.5" /> โหลดใหม่
             </button>
-          </form>
-
-          <button
-            onClick={() => void logout()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 py-2.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <LogOut className="h-4 w-4" /> ออกจากระบบ ({firebaseUser.email})
-          </button>
+            <button
+              onClick={() => void logout()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-medium"
+            >
+              <LogOut className="h-3.5 w-3.5" /> ออกจากระบบ
+            </button>
+          </div>
         </div>
       </div>
     );

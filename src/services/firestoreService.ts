@@ -1,11 +1,11 @@
 import {
   collection,
   doc,
+  FieldValue,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -47,13 +47,24 @@ import type {
   WorkflowStepKey,
 } from '../types/garage';
 
+function isPlainObject(obj: unknown): obj is Record<string, unknown> {
+  if (obj === null || typeof obj !== 'object') return false;
+  const proto = Object.getPrototypeOf(obj);
+  return proto === Object.prototype || proto === null;
+}
+
 export function stripUndefined<T>(obj: T): T {
   if (Array.isArray(obj)) {
     return obj.map((item) => stripUndefined(item)) as unknown as T;
   }
-  if (obj !== null && typeof obj === 'object' && !(obj instanceof Date) && !(obj instanceof Timestamp)) {
+  if (
+    isPlainObject(obj) &&
+    !(obj instanceof Date) &&
+    !(obj instanceof Timestamp) &&
+    !(obj instanceof FieldValue)
+  ) {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(obj)) {
       if (v !== undefined) {
         out[k] = stripUndefined(v);
       }
@@ -670,9 +681,9 @@ export async function ensureInitialBootstrap(firebaseUser: User): Promise<{
       id: uid,
       organizationId: DEFAULT_ORG_ID,
       branchId: isOwnerEmail ? 'all' : DEFAULT_BRANCH_ID,
-      email,
-      displayName: firebaseUser.displayName || email.split('@')[0] || 'ผู้ใช้งาน',
-      photoURL: firebaseUser.photoURL || '',
+      email: email.slice(0, 160),
+      displayName: (firebaseUser.displayName || email.split('@')[0] || 'ผู้ใช้งาน').slice(0, 160),
+      photoURL: (firebaseUser.photoURL || '').slice(0, 1000),
       role: isOwnerEmail ? 'super_admin' : 'customer',
       status: 'active',
       isDeleted: false,
@@ -686,6 +697,27 @@ export async function ensureInitialBootstrap(firebaseUser: User): Promise<{
       userProfile = await getCollectionDoc<UserAccount>('users', uid);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+    }
+  } else if (
+    isOwnerEmail &&
+    (userProfile.role !== 'super_admin' || userProfile.status !== 'active' || userProfile.branchId !== 'all')
+  ) {
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        role: 'super_admin',
+        status: 'active',
+        branchId: 'all',
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+      userProfile = {
+        ...userProfile,
+        role: 'super_admin',
+        status: 'active',
+        branchId: 'all',
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
     }
   }
 
@@ -828,7 +860,9 @@ export async function ensureInitialBootstrap(firebaseUser: User): Promise<{
 
   let branches: Branch[] = [];
   if (userProfile && userProfile.role !== 'customer') {
-    branches = await listCollectionDocs<Branch>('branches', orgId, [orderBy('code', 'asc')], 30);
+    branches = (await listCollectionDocs<Branch>('branches', orgId, [], 30)).sort((a, b) =>
+      (a.code || '').localeCompare(b.code || ''),
+    );
   }
 
   return {

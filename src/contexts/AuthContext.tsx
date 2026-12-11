@@ -58,23 +58,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       setAuthError(null);
       const { userProfile: profile, organization: org, branches: brs } = await ensureInitialBootstrap(user);
-      setUserProfile(profile);
+      const isBootstrapEmail = (user.email || '').toLowerCase() === 'nnatthida642@gmail.com';
+      const resolvedProfile: UserAccount = isBootstrapEmail
+        ? {
+            ...profile,
+            role: 'super_admin',
+            status: 'active',
+            branchId: 'all',
+          }
+        : profile;
+      setUserProfile(resolvedProfile);
       setOrganization(org);
       setBranches(brs);
 
-      if (profile.branchId && profile.branchId !== 'all') {
-        setActiveBranchId(profile.branchId);
+      if (resolvedProfile.branchId && resolvedProfile.branchId !== 'all') {
+        setActiveBranchId(resolvedProfile.branchId);
       } else {
         setActiveBranchId('all');
       }
 
-      if (profile.role !== 'customer') {
+      if (resolvedProfile.role !== 'customer') {
         const settingDoc = await getCollectionDoc<SystemSettingsDoc>('system_settings', 'default');
         setSettings(settingDoc);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลผู้ใช้งานได้';
-      setAuthError(msg);
+      const raw = err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลผู้ใช้งานได้';
+      setAuthError(raw);
     } finally {
       setAuthReady(true);
     }
@@ -97,7 +106,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'การเข้าสู่ระบบด้วย Google ไม่สำเร็จ';
+      const raw = err instanceof Error ? err.message : 'การเข้าสู่ระบบด้วย Google ไม่สำเร็จ';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const msg = raw.includes('auth/unauthorized-domain')
+        ? `auth/unauthorized-domain: โดเมน "${host}" ยังไม่ได้รับอนุญาตใน Firebase Authentication กรุณาเพิ่มโดเมนนี้ใน Firebase Console > Authentication > Settings > Authorized domains`
+        : raw;
       setAuthError(msg);
       throw err;
     }
