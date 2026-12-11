@@ -16,6 +16,7 @@ import { WorkshopFlowModule } from './modules/WorkshopFlowModule';
 import { QcDeliveryWarrantyModule } from './modules/QcDeliveryWarrantyModule';
 import { InventoryPurchasingModule } from './modules/InventoryPurchasingModule';
 import { AccountingModule } from './modules/AccountingModule';
+import { BillingDocumentsModule } from './modules/BillingDocumentsModule';
 import { HrEquipmentReportsModule } from './modules/HrEquipmentReportsModule';
 import { MessagesSettingsModule } from './modules/MessagesSettingsModule';
 
@@ -123,6 +124,8 @@ const WorkspaceRouter: React.FC = () => {
         return <InventoryPurchasingModule mode={activeMenu} />;
       case 'accounting':
         return <AccountingModule />;
+      case 'billing_docs':
+        return <BillingDocumentsModule />;
       case 'employees':
       case 'equipment':
       case 'reports':

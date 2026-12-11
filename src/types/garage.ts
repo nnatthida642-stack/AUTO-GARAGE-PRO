@@ -36,6 +36,7 @@ export type MenuId =
   | 'inventory'
   | 'purchasing'
   | 'suppliers'
+  | 'billing_docs'
   | 'accounting'
   | 'warranties'
   | 'employees'
@@ -625,16 +626,51 @@ export interface Warranty extends AuditEnvelope {
   claimCount: number;
 }
 
+export type BillingDocType =
+  | 'cash_bill'
+  | 'receipt'
+  | 'tax_invoice'
+  | 'receipt_tax_invoice'
+  | 'invoice'
+  | 'billing_note'
+  | 'deposit'
+  | 'credit_note';
+
+export interface BillingLineItem {
+  id: string;
+  code?: string;
+  description: string;
+  qty: number;
+  unit: string;
+  unitPriceSatang: number;
+  discountSatang?: number;
+  totalSatang: number;
+}
+
 export interface Invoice extends AuditEnvelope {
   invoiceNumber: string;
-  docType: 'invoice' | 'tax_invoice' | 'billing_note' | 'deposit' | 'credit_note';
+  bookNumber?: string;
+  docType: BillingDocType;
+  docDate?: string;
   jobId?: string;
   jobNumber?: string;
   customerId: string;
   customerName: string;
+  customerAddress?: string;
+  customerTaxId?: string;
+  customerBranchType?: 'hq' | 'branch';
+  customerBranchCode?: string;
   vehicleId?: string;
   plateNumber?: string;
+  vehicleSummary?: string;
   insuranceCompanyId?: string;
+  issuerName?: string;
+  issuerAddress?: string;
+  issuerPhone?: string;
+  issuerTaxId?: string;
+  vatMode?: 'none' | 'exclude' | 'include';
+  items?: BillingLineItem[];
+  discountSatang?: number;
   subtotalSatang: number;
   vatRate: number;
   vatSatang: number;
@@ -642,6 +678,7 @@ export interface Invoice extends AuditEnvelope {
   paidSatang: number;
   balanceDueSatang: number;
   dueDate: string;
+  paymentMethod?: 'cash' | 'transfer' | 'qr' | 'credit_card' | 'cheque' | 'credit';
   paymentStatus: 'unpaid' | 'partial' | 'paid' | 'voided';
 }
 

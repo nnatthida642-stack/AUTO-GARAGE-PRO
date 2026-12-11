@@ -23,6 +23,7 @@ import {
 import type { Customer, ExpenseRecord, Invoice, JobOrder, PaymentRecord } from '../types/garage';
 import { EmptyState, ErrorState, LoadingState } from '../components/common/StateViews';
 import { A4DocumentModal, type A4DocumentPayload } from '../components/common/A4DocumentModal';
+import { BILLING_DOC_TYPE_LABELS } from '../components/common/ThaiBillTemplate';
 
 export const AccountingModule: React.FC = () => {
   const { userProfile, activeBranchId, organization, settings, can } = useAuth();
@@ -101,8 +102,11 @@ export const AccountingModule: React.FC = () => {
     const grandTotalSatang = subtotalSatang + vatSatang;
 
     const prefixMap: Record<Invoice['docType'], string> = {
-      invoice: 'INV',
+      cash_bill: 'CB',
+      receipt: 'REC',
       tax_invoice: 'TAX',
+      receipt_tax_invoice: 'RTV',
+      invoice: 'INV',
       billing_note: 'BN',
       deposit: 'DEP',
       credit_note: 'CN',
@@ -449,7 +453,7 @@ export const AccountingModule: React.FC = () => {
                       <button
                         onClick={() =>
                           setA4Doc({
-                            docTitle: inv.docType === 'tax_invoice' ? 'ใบกำกับภาษี / ใบแจ้งหนี้' : 'ใบแจ้งหนี้ / ใบวางบิล',
+                            docTitle: BILLING_DOC_TYPE_LABELS[inv.docType] || 'ใบแจ้งหนี้ / ใบวางบิล',
                             docNumber: inv.invoiceNumber,
                             docDate: inv.dueDate,
                             customerName: inv.customerName,
@@ -637,7 +641,10 @@ export const AccountingModule: React.FC = () => {
             <div>
               <label className="block font-medium mb-1">ประเภทเอกสาร</label>
               <select value={invForm.docType} onChange={(e) => setInvForm({ ...invForm, docType: e.target.value as Invoice['docType'] })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2">
-                <option value="tax_invoice">ใบกำกับภาษี / ใบแจ้งหนี้</option>
+                <option value="cash_bill">บิลเงินสด</option>
+                <option value="receipt">ใบเสร็จรับเงิน</option>
+                <option value="tax_invoice">ใบกำกับภาษี (บิล VAT)</option>
+                <option value="receipt_tax_invoice">ใบเสร็จรับเงิน / ใบกำกับภาษี</option>
                 <option value="invoice">ใบแจ้งหนี้</option>
                 <option value="billing_note">ใบวางบิล</option>
                 <option value="deposit">ใบรับมัดจำ</option>

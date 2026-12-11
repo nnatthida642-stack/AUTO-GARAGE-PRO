@@ -237,3 +237,55 @@ export function exportRowsToCSV(rows: Record<string, unknown>[], filename: strin
   link.click();
   URL.revokeObjectURL(link.href);
 }
+
+const THAI_NUMS = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
+const THAI_POS = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน'];
+
+function readThaiInteger(numStr: string): string {
+  if (!numStr || Number(numStr) === 0) return 'ศูนย์';
+  let result = '';
+  const len = numStr.length;
+  for (let i = 0; i < len; i++) {
+    const n = Number(numStr[i]);
+    const pos = (len - i - 1) % 6;
+    if (n !== 0) {
+      if (pos === 0 && n === 1 && len > 1 && numStr[i - 1] !== '0') {
+        result += 'เอ็ด';
+      } else if (pos === 1 && n === 2) {
+        result += 'ยี่';
+      } else if (pos === 1 && n === 1) {
+        result += '';
+      } else {
+        result += THAI_NUMS[n];
+      }
+      result += THAI_POS[pos];
+    }
+    if (pos === 0 && len - i - 1 >= 6) {
+      result += 'ล้าน';
+    }
+  }
+  return result;
+}
+
+export function toThaiBahtText(satang: number): string {
+  if (!Number.isFinite(satang) || satang <= 0) return 'ศูนย์บาทถ้วน';
+  const rounded = Math.round(satang);
+  const baht = Math.floor(rounded / 100);
+  const st = rounded % 100;
+  const bahtText = readThaiInteger(String(baht)) + 'บาท';
+  if (st === 0) return `${bahtText}ถ้วน`;
+  return `${bahtText}${readThaiInteger(String(st).padStart(2, '0'))}สตางค์`;
+}
+
+export function formatThaiBillDate(isoDate?: string, calendar: 'BE' | 'AD' = 'BE'): string {
+  if (!isoDate) return '-';
+  const d = new Date(isoDate.length === 10 ? `${isoDate}T00:00:00` : isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  const months = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+  const day = d.getDate();
+  const month = months[d.getMonth()];
+  const fullYear = calendar === 'BE' ? d.getFullYear() + 543 : d.getFullYear();
+  const shortYear = String(fullYear).slice(-2);
+  return `${day} ${month} ${shortYear}`;
+}
+

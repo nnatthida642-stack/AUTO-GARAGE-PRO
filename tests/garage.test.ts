@@ -4,10 +4,12 @@ import {
   calcQuotationTotals,
   calcWorkflowProgress,
   formatTHB,
+  formatThaiBillDate,
   fromSatang,
   maskPlateForPortal,
   normalizeThaiSearch,
   toSatang,
+  toThaiBahtText,
 } from '../src/lib/formatters';
 import { REPORT_CATALOG, SIDEBAR_MENUS, WORKFLOW_STEPS, hasRolePermission } from '../src/lib/constants';
 
@@ -55,12 +57,18 @@ assert.ok(calcWorkflowProgress('maintenance', ['appointment', 'checkin', 'estima
 assert.equal(maskPlateForPortal('กข 1234'), 'กข **34');
 assert.equal(normalizeThaiSearch(' กข-1234 ', 'โตโยต้า  แคมรี่'), 'กข 1234 โตโยต้า แคมรี่');
 
-// 6. RBAC Matrix, 24 Sidebar Menus & 25 Reports completeness
-assert.equal(SIDEBAR_MENUS.length, 24);
+// 6. RBAC Matrix, 25 Sidebar Menus & 25 Reports completeness
+assert.equal(SIDEBAR_MENUS.length, 25);
 assert.equal(REPORT_CATALOG.length, 25);
 assert.equal(hasRolePermission('super_admin', 'settings', 'approve'), true);
+assert.equal(hasRolePermission('accounting', 'billing_docs', 'create'), true);
 assert.equal(hasRolePermission('mechanic', 'accounting', 'approve'), false);
 assert.equal(hasRolePermission('qc_inspector', 'qc', 'approve'), true);
 assert.equal(hasRolePermission('customer', 'job_orders', 'edit'), false);
+
+// 7. Thai bill date & Baht text formatting
+assert.equal(formatThaiBillDate('2026-12-02', 'BE'), '2 ธ.ค. 69');
+assert.equal(toThaiBahtText(250000), 'สองพันห้าร้อยบาทถ้วน');
+assert.equal(toThaiBahtText(107050), 'หนึ่งพันเจ็ดสิบบาทห้าสิบสตางค์');
 
 console.log('All AUTO GARAGE PRO unit tests PASSED.');
