@@ -1,14 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import Swal from 'sweetalert2';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
   LineChart, Line, PieChart, Pie, Cell, Legend, AreaChart, Area,
 } from 'recharts';
-import { X, ArrowRight, Database, MessageSquare } from 'lucide-react';
+import { X, ArrowRight, MessageSquare } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { formatNumber, formatTHB, fromSatang, todayBangkokISO, getWorkflowLabel } from '../lib/formatters';
-import { seedDemoGarageData } from '../services/demoSeedService';
 import type {
   Employee,
   ExpenseRecord,
@@ -34,7 +32,6 @@ export const DashboardModule: React.FC<{
   const [insuranceFilter, setInsuranceFilter] = useState<string>('all');
   const [customStart, setCustomStart] = useState<string>(todayBangkokISO());
   const [customEnd, setCustomEnd] = useState<string>(todayBangkokISO());
-  const [seeding, setSeeding] = useState(false);
   const [drilldown, setDrilldown] = useState<{ title: string; items: Array<{ code: string; title: string; detail: string; menu: MenuId }> } | null>(null);
 
   const jobsState = useFirestoreCollection<JobOrder>('job_orders', { realtime: true, maxDocs: 200 });
@@ -233,50 +230,8 @@ export const DashboardModule: React.FC<{
     };
   }, [paymentsState.data, expensesState.data, jobsState.data, filteredJobs, claimsState.data, employeesState.data, movementsState.data, todayStr]);
 
-  const handleSeedDemo = async () => {
-    if (!userProfile) return;
-    setSeeding(true);
-    try {
-      const res = await seedDemoGarageData({
-        userId: userProfile.id,
-        orgId: userProfile.organizationId,
-        branchId: activeBranchId,
-        forceCheck: true,
-      });
-      if (res.alreadySeeded) {
-        await Swal.fire({
-          icon: 'info',
-          title: 'มีข้อมูลตัวอย่างในระบบแล้ว',
-          text: 'ข้อมูลตัวอย่างถูกสร้างไว้แล้ว ระบบพร้อมใช้งานทุกโมดูล',
-        });
-      } else {
-        await Promise.all([
-          paymentsState.reload(),
-          expensesState.reload(),
-          movementsState.reload(),
-          employeesState.reload(),
-        ]);
-        await Swal.fire({
-          icon: 'success',
-          title: `สร้างข้อมูลตัวอย่างสำเร็จ (${res.createdCount} รายการ)`,
-          text: 'สร้างลูกค้า รถยนต์ ใบสั่งซ่อม 7 สถานะ เคลมประกัน สูตรสี อะไหล่ และบัญชีเรียบร้อยแล้ว',
-        });
-      }
-    } catch (err) {
-      await Swal.fire({
-        icon: 'error',
-        title: 'สร้างข้อมูลตัวอย่างไม่สำเร็จ',
-        text: err instanceof Error ? err.message : '',
-      });
-    } finally {
-      setSeeding(false);
-    }
-  };
-
   if (jobsState.loading) return <LoadingState label="กำลังโหลดข้อมูล Dashboard แบบ Real-time..." />;
   if (jobsState.error) return <ErrorState message={jobsState.error} onRetry={() => void jobsState.reload()} />;
-
-  const isPrivileged = userProfile?.role === 'super_admin' || userProfile?.role === 'owner' || userProfile?.role === 'manager';
 
   return (
     <div className="space-y-6">
@@ -345,16 +300,6 @@ export const DashboardModule: React.FC<{
           >
             <MessageSquare className="h-3.5 w-3.5" /> LINE Flex กลุ่ม (แยกสี)
           </button>
-          {isPrivileged && jobsState.data.length === 0 && (
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={() => void handleSeedDemo()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              <Database className="h-3.5 w-3.5" /> {seeding ? 'กำลังสร้างข้อมูลตัวอย่าง...' : 'สร้างข้อมูลตัวอย่าง'}
-            </button>
-          )}
         </div>
       </div>
 
@@ -389,10 +334,10 @@ export const DashboardModule: React.FC<{
 
       {jobsState.data.length === 0 && invoicesState.data.length === 0 ? (
         <EmptyState
-          title="ยังไม่มีข้อมูลการดำเนินงานในฐานข้อมูล"
-          description="คุณสามารถกดสร้างข้อมูลตัวอย่างครบวงจร (ลูกค้า รถยนต์ งานซ่อม 7 สถานะ เคลมประกัน อะไหล่ บัญชี) หรือเริ่มรับรถเข้าซ่อมได้ทันที"
-          actionLabel={isPrivileged ? (seeding ? 'กำลังสร้างข้อมูลตัวอย่าง...' : 'สร้างข้อมูลตัวอย่างครบวงจร') : 'รับรถเข้าซ่อมรายการแรก'}
-          onAction={() => (isPrivileged ? void handleSeedDemo() : onNavigate('checkins'))}
+          title="พร้อมเริ่มใช้งานจริง"
+          description="ฐานข้อมูลสะอาดและพร้อมสำหรับงานจริงแล้ว สามารถกดรับรถเข้าซ่อมรายการแรก หรือสร้างเอกสารบิลได้ทันที"
+          actionLabel="รับรถเข้าซ่อมรายการแรก"
+          onAction={() => onNavigate('checkins')}
         />
       ) : (
         /* 10 Executive Charts Grid */

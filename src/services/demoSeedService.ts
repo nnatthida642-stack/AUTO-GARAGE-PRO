@@ -1,4 +1,17 @@
-import { collection, doc, getDoc, getDocs, limit, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { DEFAULT_BRANCH_ID, DEFAULT_ORG_ID } from '../lib/constants';
 import { getWorkflowLabel, maskPlateForPortal, normalizeThaiSearch, todayBangkokISO } from '../lib/formatters';
@@ -6,6 +19,15 @@ import type { WorkflowStepKey } from '../types/garage';
 import { stripUndefined } from './firestoreService';
 
 const DEMO_SENTINEL_ID = 'demo_seed_v2';
+const DEMO_CLEANUP_SENTINEL_ID = 'demo_cleanup_prod_v1';
+
+const DEMO_PORTAL_TOKEN_IDS = [
+  'demo_portal_token_01_autogarage_pro',
+  'demo_portal_token_02_autogarage_pro',
+  'demo_portal_token_03_autogarage_pro',
+  'demo_portal_token_04_autogarage_pro',
+  'demo_portal_token_05_autogarage_pro',
+];
 
 function addDaysISO(baseIso: string, days: number): string {
   const d = new Date(`${baseIso}T00:00:00Z`);
@@ -20,6 +42,158 @@ export async function isDemoDataSeeded(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function isDemoCleanupDone(orgId: string = DEFAULT_ORG_ID): Promise<boolean> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'system_settings'), where('organizationId', '==', orgId), limit(50)),
+    );
+    const cleanupDoc = snap.docs.find((d) => d.id === DEMO_CLEANUP_SENTINEL_ID);
+    return Boolean(cleanupDoc && cleanupDoc.data()?.status === 'cleared');
+  } catch {
+    return false;
+  }
+}
+
+export async function clearDemoGarageData(params: {
+  userId: string;
+  orgId?: string;
+  branchId?: string;
+}): Promise<{ removedCount: number }> {
+  const orgId = params.orgId || DEFAULT_ORG_ID;
+  const branchId = !params.branchId || params.branchId === 'all' ? DEFAULT_BRANCH_ID : params.branchId;
+  const uid = params.userId;
+
+  const deletableCollections = [
+    'employees',
+    'insurance_companies',
+    'customers',
+    'vehicles',
+    'appointments',
+    'vehicle_checkins',
+    'insurance_claims',
+    'quotations',
+    'job_orders',
+    'job_tasks',
+    'paint_formulas',
+    'paint_usage',
+    'suppliers',
+    'products',
+    'purchase_orders',
+    'qc_inspections',
+    'warranties',
+    'expenses',
+    'tools_equipment',
+    'notifications',
+    'customer_portal_tokens',
+  ];
+
+  const softDeleteCollections = ['vehicle_deliveries', 'invoices', 'payments'];
+
+  let removedCount = 0;
+  const existingPortalTokenIds = new Set<string>();
+
+  // 1. Hard-delete demo_* records in collections allowing delete
+  await Promise.all(
+    deletableCollections.map(async (col) => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, col), where('organizationId', '==', orgId), limit(100)),
+        );
+        const demoDocs = snap.docs.filter((d) => d.id.startsWith('demo_'));
+        if (demoDocs.length === 0) return;
+        if (col === 'customer_portal_tokens') {
+          demoDocs.forEach((d) => existingPortalTokenIds.add(d.id));
+        }
+        const batch = writeBatch(db);
+        demoDocs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+        removedCount += demoDocs.length;
+      } catch (err) {
+        console.warn(`Failed clearing demo docs in ${col}:`, err);
+      }
+    }),
+  );
+
+  // 2. Soft-delete demo_* records in audit-locked financial/delivery collections
+  await Promise.all(
+    softDeleteCollections.map(async (col) => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, col), where('organizationId', '==', orgId), limit(100)),
+        );
+        const demoDocs = snap.docs.filter(
+          (d) => d.id.startsWith('demo_') && d.data().isDeleted !== true,
+        );
+        if (demoDocs.length === 0) return;
+        const batch = writeBatch(db);
+        demoDocs.forEach((d) => {
+          batch.update(d.ref, {
+            isDeleted: true,
+            status: col === 'vehicle_deliveries' ? 'cancelled' : 'voided',
+            ...(col === 'invoices' ? { paymentStatus: 'voided', balanceDueSatang: 0 } : {}),
+            ...(col === 'payments' ? { verifiedByStaff: false } : {}),
+            updatedAt: serverTimestamp(),
+            updatedBy: uid,
+          });
+        });
+        await batch.commit();
+        removedCount += demoDocs.length;
+      } catch (err) {
+        console.warn(`Failed soft-clearing demo docs in ${col}:`, err);
+      }
+    }),
+  );
+
+  // 3. Delete demo portal_public_views matching existing demo tokens
+  const portalTokensToDelete = Array.from(
+    existingPortalTokenIds.size > 0 ? existingPortalTokenIds : new Set(DEMO_PORTAL_TOKEN_IDS),
+  );
+  if (existingPortalTokenIds.size > 0) {
+    await Promise.all(
+      portalTokensToDelete.map(async (tokenId) => {
+        try {
+          await deleteDoc(doc(db, 'portal_public_views', tokenId));
+          removedCount += 1;
+        } catch {
+          // Ignore if already removed or inaccessible
+        }
+      }),
+    );
+  }
+
+  // 4. Mark demo cleanup sentinel so demo data will never auto-seed again
+  const settingsSnap = await getDocs(
+    query(collection(db, 'system_settings'), where('organizationId', '==', orgId), limit(50)),
+  ).catch(() => null);
+  const cleanupRef = doc(db, 'system_settings', DEMO_CLEANUP_SENTINEL_ID);
+  const existingSentinel = settingsSnap?.docs.find((d) => d.id === DEMO_CLEANUP_SENTINEL_ID);
+  if (existingSentinel) {
+    await updateDoc(cleanupRef, {
+      status: 'cleared',
+      removedCount,
+      clearedAt: todayBangkokISO(),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  } else {
+    await setDoc(cleanupRef, {
+      id: DEMO_CLEANUP_SENTINEL_ID,
+      organizationId: orgId,
+      branchId,
+      clearedAt: todayBangkokISO(),
+      removedCount,
+      status: 'cleared',
+      isDeleted: false,
+      createdAt: serverTimestamp(),
+      createdBy: uid,
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  }
+
+  return { removedCount };
 }
 
 export async function seedDemoGarageData(params: {

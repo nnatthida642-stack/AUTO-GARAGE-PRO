@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  Bell, Send, RefreshCw, Settings, Building2, Users, Download, CheckCircle2, MessageSquare, Database, Smartphone,
+  Bell, Send, RefreshCw, Settings, Building2, Users, Download, CheckCircle2, MessageSquare, Database, Smartphone, Trash2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -11,7 +11,7 @@ import { authFetch } from '../lib/firebase';
 import { formatThaiDate, getWorkflowLabel, todayBangkokISO } from '../lib/formatters';
 import { downloadIOSInstallProfile } from '../lib/iosMobileConfig';
 import { createAuditDoc, makeDocId, updateAuditDoc } from '../services/firestoreService';
-import { seedDemoGarageData } from '../services/demoSeedService';
+import { clearDemoGarageData, seedDemoGarageData } from '../services/demoSeedService';
 import type {
   Customer,
   JobOrder,
@@ -84,6 +84,7 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
   const [branchModalOpen, setBranchModalOpen] = useState(false);
   const [branchForm, setBranchForm] = useState({ code: '', name: '', phone: '', address: '', dailyCapacity: 10 });
   const [seedingDemo, setSeedingDemo] = useState(false);
+  const [clearingDemo, setClearingDemo] = useState(false);
 
   useEffect(() => {
     setOrgName(organization?.name || '');
@@ -295,6 +296,48 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
     }
   };
 
+  const handleClearDemoFromSettings = async () => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: 'ลบข้อมูลตัวอย่างทั้งหมดเพื่อเริ่มใช้งานจริง?',
+      text: 'ระบบจะลบข้อมูลตัวอย่าง (demo_*) เช่น ลูกค้า รถยนต์ ใบสั่งซ่อม เคลมประกัน อะไหล่ สูตรสี และบิลตัวอย่าง โดยไม่กระทบข้อมูลจริงหรือบิลที่คุณสร้างเอง',
+      showCancelButton: true,
+      confirmButtonText: 'ยืนยันลบข้อมูลตัวอย่าง',
+      cancelButtonText: 'ยกเลิก',
+      confirmButtonColor: '#EF4444',
+    });
+    if (!confirm.isConfirmed) return;
+
+    setClearingDemo(true);
+    try {
+      const res = await clearDemoGarageData({
+        userId: userProfile.id,
+        orgId,
+        branchId,
+      });
+      await Promise.all([
+        customersState.reload(),
+        jobsState.reload(),
+        notificationsState.reload(),
+        refreshContext(),
+      ]);
+      await Swal.fire({
+        icon: 'success',
+        title: `ลบข้อมูลตัวอย่างสำเร็จ (${res.removedCount} รายการ)`,
+        text: 'ฐานข้อมูลสะอาดพร้อมสำหรับการใช้งานจริงแล้ว',
+      });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบข้อมูลตัวอย่างไม่สำเร็จ',
+        text: err instanceof Error ? err.message : '',
+      });
+    } finally {
+      setClearingDemo(false);
+    }
+  };
+
   if (notificationsState.loading || logsState.loading) {
     return <LoadingState />;
   }
@@ -444,14 +487,24 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {(userProfile?.role === 'super_admin' || userProfile?.role === 'owner' || userProfile?.role === 'manager') && (
-            <button
-              type="button"
-              disabled={seedingDemo}
-              onClick={() => void handleSeedDemoFromSettings()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              <Database className="h-4 w-4" /> {seedingDemo ? 'กำลังสร้างข้อมูลตัวอย่าง...' : 'สร้างข้อมูลตัวอย่าง (Demo)'}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={clearingDemo}
+                onClick={() => void handleClearDemoFromSettings()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#EF4444] px-3 py-2 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" /> {clearingDemo ? 'กำลังลบข้อมูลตัวอย่าง...' : 'ลบข้อมูลตัวอย่างทั้งหมด (เริ่มใช้งานจริง)'}
+              </button>
+              <button
+                type="button"
+                disabled={seedingDemo}
+                onClick={() => void handleSeedDemoFromSettings()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Database className="h-4 w-4 text-[#2563EB]" /> {seedingDemo ? 'กำลังสร้างข้อมูลตัวอย่าง...' : 'สร้างข้อมูลตัวอย่าง (Demo)'}
+              </button>
+            </>
           )}
           <button
             onClick={toggleTheme}

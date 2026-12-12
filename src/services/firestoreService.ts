@@ -860,14 +860,17 @@ export async function ensureInitialBootstrap(firebaseUser: User): Promise<{
 
   if (isOwnerEmail) {
     try {
-      const { seedDemoGarageData } = await import('./demoSeedService');
-      await seedDemoGarageData({
-        userId: uid,
-        orgId,
-        branchId: DEFAULT_BRANCH_ID,
-      });
-    } catch (seedErr) {
-      console.warn('Initial demo seed skipped:', seedErr);
+      const { isDemoCleanupDone, clearDemoGarageData } = await import('./demoSeedService');
+      const alreadyCleared = await isDemoCleanupDone(orgId);
+      if (!alreadyCleared) {
+        await clearDemoGarageData({
+          userId: uid,
+          orgId,
+          branchId: DEFAULT_BRANCH_ID,
+        });
+      }
+    } catch (cleanupErr) {
+      console.warn('Initial demo cleanup skipped:', cleanupErr);
     }
   }
 
