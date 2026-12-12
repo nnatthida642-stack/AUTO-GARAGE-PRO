@@ -49,37 +49,14 @@ export const DEFAULT_NATCHAROENYONT_ISSUER = {
   bookNumber: '043',
 };
 
+export const BILL_HEADER_LOGO_SRC = '/assets/aistudio/IMG_7504_336c0665.jpeg';
+
 export const NatcharoenyontGearLogo: React.FC<{ className?: string }> = ({ className = 'w-16 h-16' }) => (
-  <svg viewBox="0 0 120 120" className={className} aria-label="Natcharoenyont Logo">
-    <g fill="#2C3E7B">
-      {/* 12-tooth gear silhouette matching the paper bill */}
-      {Array.from({ length: 12 }).map((_, i) => (
-        <rect
-          key={i}
-          x="52"
-          y="4"
-          width="16"
-          height="18"
-          rx="2.5"
-          transform={`rotate(${i * 30} 60 60)`}
-        />
-      ))}
-      <circle cx="60" cy="60" r="42" />
-    </g>
-    <circle cx="60" cy="60" r="30" fill="#FFFFFF" />
-    <circle cx="60" cy="60" r="27" fill="none" stroke="#2C3E7B" strokeWidth="1.5" />
-    <text
-      x="60"
-      y="74"
-      textAnchor="middle"
-      fill="#2C3E7B"
-      fontSize="44"
-      fontWeight="800"
-      fontFamily="Georgia, 'Times New Roman', serif"
-    >
-      N
-    </text>
-  </svg>
+  <img
+    src={BILL_HEADER_LOGO_SRC}
+    alt="โลโก้ ห้างหุ้นส่วนจำกัด ณัฐเจริญยนต์"
+    className={`${className} object-contain select-none`}
+  />
 );
 
 export const ThaiBillTemplate: React.FC<{

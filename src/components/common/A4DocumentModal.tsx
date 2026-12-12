@@ -4,6 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { formatTHB, formatThaiDate } from '../../lib/formatters';
 import { createAuditDoc, makeDocId } from '../../services/firestoreService';
 import { QRCodeDisplay } from './QRTools';
+import { NatcharoenyontGearLogo } from './ThaiBillTemplate';
 
 export interface A4LineItem {
   code?: string;
@@ -109,14 +110,17 @@ export const A4DocumentModal: React.FC<{
         {/* Printable A4 Sheet */}
         <div className="p-8 space-y-6 bg-white text-slate-900">
           <div className="flex items-start justify-between gap-6 border-b border-slate-300 pb-5">
-            <div className="space-y-1">
-              <h1 className="text-xl font-bold text-[#0F172A]">
-                {organization?.name || 'AUTO GARAGE PRO'}
-              </h1>
-              {organization?.address && <p className="text-xs text-slate-600">{organization.address}</p>}
-              <p className="text-xs text-slate-600">
-                โทร: {organization?.phone || '-'} · เลขประจำตัวผู้เสียภาษี: {organization?.taxId || '-'}
-              </p>
+            <div className="flex items-start gap-4">
+              <NatcharoenyontGearLogo className="w-16 h-16 shrink-0" />
+              <div className="space-y-1">
+                <h1 className="text-xl font-bold text-[#0F172A]">
+                  {organization?.name || 'ห้างหุ้นส่วนจำกัด ณัฐเจริญยนต์ (สำนักงานใหญ่)'}
+                </h1>
+                {organization?.address && <p className="text-xs text-slate-600">{organization.address}</p>}
+                <p className="text-xs text-slate-600">
+                  โทร: {organization?.phone || '-'} · เลขประจำตัวผู้เสียภาษี: {organization?.taxId || '-'}
+                </p>
+              </div>
             </div>
             <div className="text-right space-y-1">
               <h2 className="text-lg font-bold text-[#2563EB]">{docData.docTitle}</h2>
