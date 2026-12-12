@@ -31,6 +31,7 @@ import {
   ThaiBillTemplate,
   type ThaiBillData,
 } from '../components/common/ThaiBillTemplate';
+import { ResponsivePaperFrame } from '../components/common/ResponsivePaperFrame';
 
 interface DraftLineRow {
   id: string;
@@ -554,7 +555,7 @@ export const BillingDocumentsModule: React.FC = () => {
               </div>
 
               {/* Book / Number / Date */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block font-medium mb-1">เล่มที่</label>
                   <input value={bookNumber} onChange={(e) => setBookNumber(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono" />
@@ -568,7 +569,7 @@ export const BillingDocumentsModule: React.FC = () => {
                   </label>
                   <input value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono" />
                 </div>
-                <div>
+                <div className="col-span-2 sm:col-span-1">
                   <label className="block font-medium mb-1">วันที่</label>
                   <input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5" />
                 </div>
@@ -778,12 +779,14 @@ export const BillingDocumentsModule: React.FC = () => {
             </div>
 
             {/* Right Live Paper Bill Preview */}
-            <div className="xl:col-span-7 space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-500 px-1">
-                <span>ตัวอย่างหน้าตาบิลจริง (Live Preview — อัปเดตอัตโนมัติตามข้อมูลด้านซ้าย)</span>
+            <div className="xl:col-span-7 space-y-2 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 px-1">
+                <span>ตัวอย่างหน้าตาบิลจริง (Live Preview — อัปเดตอัตโนมัติตามข้อมูล)</span>
                 <span className="font-bold text-[#2563EB] tabular-nums">ยอดสุทธิ {formatTHB(computedBill.grandTotalSatang)}</span>
               </div>
-              <ThaiBillTemplate bill={computedBill} copyLabel="ต้นฉบับ" calendar={calendar} />
+              <ResponsivePaperFrame>
+                <ThaiBillTemplate bill={computedBill} copyLabel="ต้นฉบับ" calendar={calendar} />
+              </ResponsivePaperFrame>
             </div>
           </div>
         </div>
@@ -908,17 +911,19 @@ export const BillingDocumentsModule: React.FC = () => {
         </div>
       )}
 
-      {/* Print Modal (Clean full-page print output) */}
+      {/* Print Modal (Clean full-page print output, fits desktop/tablet/mobile nicely) */}
       {printPreviewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto print:static print:bg-white print:p-0">
-          <div className="w-full max-w-4xl rounded-xl bg-white shadow-2xl overflow-hidden my-auto print:shadow-none print:rounded-none">
-            <div className="no-print flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
-              <div className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 text-[#2563EB]" />
-                พิมพ์เอกสาร · {BILLING_DOC_TYPE_LABELS[printPreviewModal.bill.docType]} เลขที่ {printPreviewModal.bill.invoiceNumber}
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/60 p-2 sm:p-4 overflow-y-auto print:static print:bg-white print:p-0">
+          <div className="w-full max-w-4xl rounded-xl bg-white shadow-2xl overflow-hidden my-auto max-h-[95vh] flex flex-col print:max-h-none print:shadow-none print:rounded-none">
+            <div className="no-print shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 sm:px-5 py-2.5 sm:py-3">
+              <div className="text-xs sm:text-sm font-bold text-[#0F172A] flex items-center gap-2">
+                <FileSpreadsheet className="h-4 w-4 text-[#2563EB] shrink-0" />
+                <span className="truncate">
+                  พิมพ์เอกสาร · {BILLING_DOC_TYPE_LABELS[printPreviewModal.bill.docType]} เลขที่ {printPreviewModal.bill.invoiceNumber}
+                </span>
               </div>
-              <div className="flex items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 mr-2 cursor-pointer">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 mr-1 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={printPreviewModal.bothCopies}
@@ -931,25 +936,29 @@ export const BillingDocumentsModule: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-semibold text-white hover:bg-blue-700"
                 >
                   <Printer className="h-4 w-4" /> สั่งพิมพ์ / บันทึก PDF
                 </button>
                 <button
                   type="button"
                   onClick={() => setPrintPreviewModal(null)}
-                  className="rounded-lg p-2 text-slate-500 hover:bg-slate-200"
+                  className="rounded-lg p-1.5 sm:p-2 text-slate-500 hover:bg-slate-200"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            <div className="p-6 space-y-8 bg-white print:p-0">
-              <ThaiBillTemplate bill={printPreviewModal.bill} copyLabel="ต้นฉบับ" calendar={calendar} />
+            <div className="overflow-y-auto flex-1 p-2 sm:p-6 space-y-6 bg-slate-100/70 print:overflow-visible print:p-0 print:bg-white">
+              <ResponsivePaperFrame>
+                <ThaiBillTemplate bill={printPreviewModal.bill} copyLabel="ต้นฉบับ" calendar={calendar} />
+              </ResponsivePaperFrame>
               {printPreviewModal.bothCopies && (
-                <div className="print-page-break pt-4">
-                  <ThaiBillTemplate bill={printPreviewModal.bill} copyLabel="สำเนา" calendar={calendar} />
+                <div className="print-page-break pt-2 print:pt-0">
+                  <ResponsivePaperFrame>
+                    <ThaiBillTemplate bill={printPreviewModal.bill} copyLabel="สำเนา" calendar={calendar} />
+                  </ResponsivePaperFrame>
                 </div>
               )}
             </div>

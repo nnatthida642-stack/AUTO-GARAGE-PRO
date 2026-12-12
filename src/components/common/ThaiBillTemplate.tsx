@@ -70,40 +70,40 @@ export const ThaiBillTemplate: React.FC<{
   const blankRowCount = Math.max(0, minRows - bill.items.length);
 
   return (
-    <div className="bg-white text-[#111827] border border-slate-300 rounded-md p-6 sm:p-8 shadow-sm font-['Sarabun',sans-serif] text-[13px] leading-snug">
+    <div className="bg-white text-[#111827] border border-slate-300 rounded-md p-7 shadow-sm font-['Sarabun',sans-serif] text-[13px] leading-snug">
       {/* Top Header: Gear Logo + Document Title + Company Header */}
       <div className="relative flex items-start gap-4">
         <div className="shrink-0 pt-1">
-          <NatcharoenyontGearLogo className="w-16 h-16 sm:w-[72px] sm:h-[72px]" />
+          <NatcharoenyontGearLogo className="w-[72px] h-[72px]" />
         </div>
 
-        <div className="flex-1 text-center pr-0 sm:pr-14">
-          <div className="text-base sm:text-lg font-bold tracking-wide text-[#0F172A]">
+        <div className="flex-1 text-center pr-16">
+          <div className="text-lg font-bold tracking-wide text-[#0F172A]">
             {titleText}
           </div>
-          <h1 className="text-lg sm:text-[21px] font-bold text-[#0F172A] mt-0.5 leading-tight">
+          <h1 className="text-[21px] font-bold text-[#0F172A] mt-0.5 leading-tight">
             {bill.issuerName || DEFAULT_NATCHAROENYONT_ISSUER.issuerName}
           </h1>
-          <p className="text-xs sm:text-[13px] text-slate-800 mt-1">
+          <p className="text-[13px] text-slate-800 mt-1">
             {bill.issuerAddress || DEFAULT_NATCHAROENYONT_ISSUER.issuerAddress}
           </p>
-          <p className="text-xs sm:text-[13px] font-semibold text-slate-900 mt-0.5">
+          <p className="text-[13px] font-semibold text-slate-900 mt-0.5">
             Tel. {bill.issuerPhone || DEFAULT_NATCHAROENYONT_ISSUER.issuerPhone}
           </p>
         </div>
 
         {copyLabel && (
-          <div className="hidden sm:block absolute right-0 top-0 rounded border border-slate-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+          <div className="absolute right-0 top-0 rounded border border-slate-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
             {copyLabel}
           </div>
         )}
       </div>
 
       {/* Book No / Tax ID / Bill No Row (Matching Photo) */}
-      <div className="mt-4 flex flex-wrap items-baseline justify-between gap-2 text-xs sm:text-[13px]">
+      <div className="mt-4 flex items-baseline justify-between gap-2 text-[13px]">
         <div className="flex items-baseline gap-2">
           <span className="text-slate-700">เล่มที่</span>
-          <span className="font-mono text-base sm:text-lg font-semibold tracking-wider text-slate-900 min-w-[48px]">
+          <span className="font-mono text-lg font-semibold tracking-wider text-slate-900 min-w-[48px]">
             {bill.bookNumber || '043'}
           </span>
         </div>
@@ -117,14 +117,14 @@ export const ThaiBillTemplate: React.FC<{
 
         <div className="flex items-baseline gap-2">
           <span className="text-slate-700">เลขที่</span>
-          <span className="font-mono text-base sm:text-lg font-semibold tracking-wider text-slate-900 min-w-[64px] text-right">
+          <span className="font-mono text-lg font-semibold tracking-wider text-slate-900 min-w-[64px] text-right">
             {bill.invoiceNumber || '2102'}
           </span>
         </div>
       </div>
 
       {/* Date Row (Right-aligned with dotted underline matching photo) */}
-      <div className="mt-2 flex justify-end items-baseline gap-2 text-xs sm:text-[13px]">
+      <div className="mt-2 flex justify-end items-baseline gap-2 text-[13px]">
         <span className="text-slate-700">วันที่</span>
         <span className="min-w-[165px] border-b border-dotted border-slate-500 text-center pb-0.5 font-medium text-slate-900">
           {formatThaiBillDate(bill.docDate, calendar)}
@@ -132,9 +132,9 @@ export const ThaiBillTemplate: React.FC<{
       </div>
 
       {/* Customer & Vehicle Box (Exact 3-Row Layout from Photo) */}
-      <div className="mt-3 space-y-2 text-xs sm:text-[13px]">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-          <label className="inline-flex items-center gap-1.5">
+      <div className="mt-3 space-y-2 text-[13px]">
+        <div className="flex items-center gap-x-4">
+          <label className="inline-flex items-center gap-1.5 shrink-0">
             <span className="inline-flex h-4 w-4 items-center justify-center border border-slate-700 text-[11px] font-bold leading-none">
               {bill.customerBranchType === 'hq' ? '✓' : ''}
             </span>
@@ -145,14 +145,14 @@ export const ThaiBillTemplate: React.FC<{
             <span className="inline-flex h-4 w-4 items-center justify-center border border-slate-700 text-[11px] font-bold leading-none shrink-0">
               {bill.customerBranchType === 'branch' ? '✓' : ''}
             </span>
-            <span>สาขา</span>
+            <span className="shrink-0">สาขา</span>
             <span className="flex-1 border-b border-dotted border-slate-500 px-2 pb-0.5 font-medium">
               {bill.customerBranchType === 'branch' ? bill.customerBranchCode || '-' : ''}
             </span>
           </div>
 
-          <div className="inline-flex items-baseline gap-1.5 min-w-[210px]">
-            <span>เลขประจำตัวผู้เสียภาษี</span>
+          <div className="inline-flex items-baseline gap-1.5 min-w-[230px]">
+            <span className="shrink-0">เลขประจำตัวผู้เสียภาษี</span>
             <span className="flex-1 border-b border-dotted border-slate-500 px-2 pb-0.5 font-mono font-medium">
               {bill.customerTaxId || ''}
             </span>
@@ -166,14 +166,14 @@ export const ThaiBillTemplate: React.FC<{
           </span>
         </div>
 
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1.5">
+        <div className="flex items-baseline gap-x-3">
           <div className="flex items-baseline gap-2 flex-1 min-w-[240px]">
             <span className="shrink-0">ที่อยู่</span>
             <span className="flex-1 border-b border-dotted border-slate-500 px-2 pb-0.5 text-slate-800">
               {bill.customerAddress || ''}
             </span>
           </div>
-          <div className="flex items-baseline gap-2 min-w-[180px]">
+          <div className="flex items-baseline gap-2 min-w-[190px]">
             <span className="shrink-0">ทะเบียนรถ</span>
             <span className="flex-1 border-b border-dotted border-slate-500 px-2 pb-0.5 font-semibold text-slate-900">
               {bill.plateNumber ? `${bill.plateNumber}${bill.vehicleSummary ? ` (${bill.vehicleSummary})` : ''}` : ''}
@@ -228,8 +228,8 @@ export const ThaiBillTemplate: React.FC<{
         </table>
 
         {/* Totals + Thai Baht Text */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 border-t border-slate-700 text-xs">
-          <div className="sm:col-span-7 p-2.5 sm:border-r border-slate-700 flex flex-col justify-between gap-2 bg-slate-50/60">
+        <div className="grid grid-cols-12 border-t border-slate-700 text-xs">
+          <div className="col-span-7 p-2.5 border-r border-slate-700 flex flex-col justify-between gap-2 bg-slate-50/60">
             <div>
               <span className="font-semibold text-slate-600 mr-2">ตัวอักษร:</span>
               <span className="font-bold text-slate-900">({toThaiBahtText(bill.grandTotalSatang)})</span>
@@ -256,7 +256,7 @@ export const ThaiBillTemplate: React.FC<{
             )}
           </div>
 
-          <div className="sm:col-span-5 divide-y divide-slate-300">
+          <div className="col-span-5 divide-y divide-slate-300">
             <div className="flex justify-between px-3 py-1.5">
               <span>รวมเป็นเงิน</span>
               <span className="tabular-nums font-medium">{formatTHB(bill.subtotalSatang)}</span>

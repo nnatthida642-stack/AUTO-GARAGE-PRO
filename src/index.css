@@ -58,6 +58,16 @@
   .print-page-break {
     page-break-before: always;
   }
+  .paper-fit-wrapper {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .paper-fit-sheet {
+    width: 100% !important;
+    transform: none !important;
+  }
   table {
     page-break-inside: auto;
   }

@@ -5,6 +5,7 @@ import { formatTHB, formatThaiDate } from '../../lib/formatters';
 import { createAuditDoc, makeDocId } from '../../services/firestoreService';
 import { QRCodeDisplay } from './QRTools';
 import { NatcharoenyontGearLogo } from './ThaiBillTemplate';
+import { ResponsivePaperFrame } from './ResponsivePaperFrame';
 
 export interface A4LineItem {
   code?: string;
@@ -79,11 +80,11 @@ export const A4DocumentModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-      <div className="w-full max-w-4xl rounded-xl bg-white text-[#0F172A] shadow-2xl overflow-hidden my-auto">
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/60 p-2 sm:p-4 overflow-y-auto print:static print:bg-white print:p-0">
+      <div className="w-full max-w-4xl rounded-xl bg-white text-[#0F172A] shadow-2xl overflow-hidden my-auto max-h-[95vh] flex flex-col print:max-h-none print:shadow-none print:rounded-none">
         {/* Non-print toolbar */}
-        <div className="no-print flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3">
-          <div className="text-sm font-semibold">ตัวอย่างเอกสาร A4 · {docData.docNumber}</div>
+        <div className="no-print shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 sm:px-5 py-2.5 sm:py-3">
+          <div className="text-xs sm:text-sm font-semibold truncate">ตัวอย่างเอกสาร A4 · {docData.docNumber}</div>
           <div className="flex items-center gap-2">
             {snapshotSaved && (
               <span className="inline-flex items-center gap-1 text-xs text-[#22C55E]">
@@ -93,14 +94,14 @@ export const A4DocumentModal: React.FC<{
             )}
             <button
               onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-medium text-white hover:bg-blue-700"
             >
               <Printer className="h-4 w-4" />
               พิมพ์ / บันทึก PDF
             </button>
             <button
               onClick={onClose}
-              className="rounded-lg p-2 text-slate-500 hover:bg-slate-200"
+              className="rounded-lg p-1.5 sm:p-2 text-slate-500 hover:bg-slate-200"
             >
               <X className="h-4 w-4" />
             </button>
@@ -108,8 +109,10 @@ export const A4DocumentModal: React.FC<{
         </div>
 
         {/* Printable A4 Sheet */}
-        <div className="p-8 space-y-6 bg-white text-slate-900">
-          <div className="flex items-start justify-between gap-6 border-b border-slate-300 pb-5">
+        <div className="overflow-y-auto flex-1 p-2 sm:p-5 bg-slate-100/70 print:overflow-visible print:p-0 print:bg-white">
+          <ResponsivePaperFrame>
+            <div className="p-7 space-y-6 bg-white text-slate-900 border border-slate-200 rounded-md shadow-sm print:border-0 print:shadow-none print:p-4">
+              <div className="flex items-start justify-between gap-6 border-b border-slate-300 pb-5">
             <div className="flex items-start gap-4">
               <NatcharoenyontGearLogo className="w-16 h-16 shrink-0" />
               <div className="space-y-1">
@@ -131,7 +134,7 @@ export const A4DocumentModal: React.FC<{
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs border border-slate-200 rounded-lg p-4">
+          <div className="grid grid-cols-2 gap-4 text-xs border border-slate-200 rounded-lg p-4">
             <div className="space-y-1">
               <div className="font-semibold text-slate-500">ข้อมูลลูกค้า</div>
               <div className="font-semibold text-sm">{docData.customerName}</div>
@@ -175,18 +178,18 @@ export const A4DocumentModal: React.FC<{
             </tbody>
           </table>
 
-          <div className="flex flex-col md:flex-row items-start justify-between gap-6 pt-2">
-            <div className="flex items-start gap-4">
+          <div className="flex flex-row items-start justify-between gap-6 pt-2">
+            <div className="flex items-start gap-4 flex-1">
               {docData.qrValue && (
                 <QRCodeDisplay value={docData.qrValue} size={88} label="สแกนติดตามสถานะ" />
               )}
               <div className="text-xs text-slate-600 space-y-1 max-w-sm">
                 <div className="font-semibold text-slate-800">หมายเหตุ / เงื่อนไข</div>
-                <p>{docData.notes || settings?.documentFooterNote || 'ขอบคุณที่ใช้บริการ AUTO GARAGE PRO'}</p>
+                <p>{docData.notes || settings?.documentFooterNote || 'ขอบคุณที่ใช้บริการ ห้างหุ้นส่วนจำกัด ณัฐเจริญยนต์'}</p>
               </div>
             </div>
 
-            <div className="w-full md:w-72 space-y-1.5 text-xs border-t border-slate-200 pt-3">
+            <div className="w-72 shrink-0 space-y-1.5 text-xs border-t border-slate-200 pt-3">
               <div className="flex justify-between">
                 <span>รวมเป็นเงิน</span>
                 <span className="tabular-nums">{formatTHB(docData.subtotalSatang)}</span>
@@ -224,6 +227,8 @@ export const A4DocumentModal: React.FC<{
               <div className="font-medium">ลงชื่อเจ้าหน้าที่ / ผู้มีอำนาจลงนาม</div>
             </div>
           </div>
+            </div>
+          </ResponsivePaperFrame>
         </div>
       </div>
     </div>
