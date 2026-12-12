@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  Bell, Send, RefreshCw, Settings, Building2, Users, Download, CheckCircle2, MessageSquare, Database,
+  Bell, Send, RefreshCw, Settings, Building2, Users, Download, CheckCircle2, MessageSquare, Database, Smartphone,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -9,6 +9,7 @@ import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { BOOTSTRAP_ADMIN_EMAIL, ROLE_LABELS } from '../lib/constants';
 import { authFetch } from '../lib/firebase';
 import { formatThaiDate, getWorkflowLabel, todayBangkokISO } from '../lib/formatters';
+import { downloadIOSInstallProfile } from '../lib/iosMobileConfig';
 import { createAuditDoc, makeDocId, updateAuditDoc } from '../services/firestoreService';
 import { seedDemoGarageData } from '../services/demoSeedService';
 import type {
@@ -556,6 +557,22 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
               <div>Webhook Path: {lineStatus?.webhookPath || '/api/line/webhook'}</div>
               <div>Env Keys: LINE_CHANNEL_ACCESS_TOKEN, LINE_CHANNEL_SECRET</div>
             </div>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+            <h3 className="text-sm font-bold flex items-center gap-2">
+              <Smartphone className="h-4 w-4 text-[#2563EB]" /> ติดตั้งแอปลง iPhone / iPad (iOS)
+            </h3>
+            <p className="text-slate-500">
+              สร้างและดาวน์โหลดไฟล์โปรไฟล์ Apple Web Clip (<code className="font-mono">AutoGaragePro.mobileconfig</code>) เพื่อกดติดตั้งเป็นแอปบนหน้าจอโฮม iPhone / iPad ได้ทันที
+            </p>
+            <button
+              type="button"
+              onClick={() => void downloadIOSInstallProfile()}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            >
+              <Download className="h-4 w-4" /> ดาวน์โหลดไฟล์ติดตั้ง iOS (.mobileconfig)
+            </button>
           </div>
         </div>
       </div>

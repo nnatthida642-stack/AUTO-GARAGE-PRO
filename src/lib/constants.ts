@@ -64,6 +64,7 @@ export const SIDEBAR_MENUS: MenuDefinition[] = [
   { id: 'equipment', label: 'เครื่องมือและอุปกรณ์', group: 'system', groupLabel: 'ทรัพยากรและรายงาน' },
   { id: 'reports', label: 'รายงาน', group: 'system', groupLabel: 'ทรัพยากรและรายงาน' },
   { id: 'messages', label: 'ข้อความและแจ้งเตือน', group: 'system', groupLabel: 'ทรัพยากรและรายงาน', mobileNav: true },
+  { id: 'user_guide', label: 'คู่มือการใช้งาน', group: 'system', groupLabel: 'ทรัพยากรและรายงาน' },
   { id: 'settings', label: 'ตั้งค่าระบบ', group: 'system', groupLabel: 'ทรัพยากรและรายงาน' },
 ];
 
@@ -269,6 +270,7 @@ export const REPORT_CATALOG = [
 export function hasRolePermission(role: RoleKey, menu: MenuId, action: PermissionAction): boolean {
   if (role === 'super_admin' || role === 'owner' || role === 'manager') return true;
   if (role === 'customer') return menu === 'messages' && action === 'view';
+  if (menu === 'user_guide') return action === 'view' || action === 'print';
 
   const matrix: Record<Exclude<RoleKey, 'super_admin' | 'owner' | 'manager' | 'customer'>, Partial<Record<MenuId, PermissionAction[]>>> = {
     service_advisor: {

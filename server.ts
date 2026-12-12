@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
+import { buildIOSMobileConfigXml, normalizeSafeAppUrl } from './src/lib/iosMobileConfig.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -270,6 +271,35 @@ async function createServer() {
       timezone: 'Asia/Bangkok',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Real downloadable Apple iOS / iPadOS Web Clip Configuration Profile (.mobileconfig)
+  app.get('/api/ios/mobileconfig', (req, res) => {
+    const reqOrigin = `${req.protocol}://${req.get('host') || 'localhost:3000'}/`;
+    const queryOrigin = typeof req.query.origin === 'string' ? req.query.origin : undefined;
+    const targetUrl = normalizeSafeAppUrl(queryOrigin || reqOrigin);
+
+    let iconBase64 = '';
+    const iconCandidates = [
+      path.resolve(__dirname, 'public', 'apple-touch-icon.png'),
+      path.resolve(__dirname, 'dist', 'apple-touch-icon.png'),
+    ];
+    for (const candidate of iconCandidates) {
+      if (fs.existsSync(candidate)) {
+        iconBase64 = fs.readFileSync(candidate).toString('base64');
+        break;
+      }
+    }
+
+    const xml = buildIOSMobileConfigXml({
+      appUrl: targetUrl,
+      iconBase64,
+    });
+
+    res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="AutoGaragePro.mobileconfig"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).send(xml);
   });
 
   app.get('/api/line/status', verifyFirebaseBearer, (_req, res) => {

@@ -43,6 +43,7 @@ export type MenuId =
   | 'equipment'
   | 'reports'
   | 'messages'
+  | 'user_guide'
   | 'settings';
 
 export type WorkflowStepKey =

@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Calendar, CarFront, FileSpreadsheet, ClipboardList, Kanban,
   Hammer, Paintbrush, ShieldCheck, Wrench, CheckSquare, KeyRound, Users, Car,
   Package, ShoppingCart, Truck, Wallet, Award, UserCog, Cog, BarChart3,
-  Bell, Settings, Search, Sun, Moon, LogOut, Menu, X, Plus, PanelLeftClose, PanelLeftOpen, FileText,
+  Bell, Settings, Search, Sun, Moon, LogOut, Menu, X, Plus, PanelLeftClose, PanelLeftOpen, FileText, BookOpen,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -38,6 +38,7 @@ const MENU_ICONS: Record<MenuId, React.ComponentType<{ className?: string }>> = 
   equipment: Cog,
   reports: BarChart3,
   messages: Bell,
+  user_guide: BookOpen,
   settings: Settings,
 };
 

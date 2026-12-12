@@ -19,6 +19,7 @@ import { AccountingModule } from './modules/AccountingModule';
 import { BillingDocumentsModule } from './modules/BillingDocumentsModule';
 import { HrEquipmentReportsModule } from './modules/HrEquipmentReportsModule';
 import { MessagesSettingsModule } from './modules/MessagesSettingsModule';
+import { UserGuideModule } from './modules/UserGuideModule';
 
 function getInitialPortalToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -133,6 +134,8 @@ const WorkspaceRouter: React.FC = () => {
       case 'messages':
       case 'settings':
         return <MessagesSettingsModule mode={activeMenu} />;
+      case 'user_guide':
+        return <UserGuideModule onNavigate={setActiveMenu} />;
       default:
         return <DashboardModule onNavigate={setActiveMenu} />;
     }
