@@ -834,7 +834,10 @@ service cloud.firestore {
     }
 
     match /document_sequences/{seqId} {
-      allow get: if isValidId(seqId) && isOrgStaff(existing().organizationId);
+      allow get: if isValidId(seqId) && (
+        (resource == null && isSignedIn() && (isBootstrapAdmin() || (hasUserProfile() && isOrgStaff(callerProfile().organizationId)))) ||
+        (resource != null && isOrgStaff(existing().organizationId))
+      );
       allow list: if isSignedIn() && isOrgStaff(resource.data.organizationId);
       allow create: if isSignedIn() && isValidId(seqId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
                     isOrgStaff(incoming().organizationId);
@@ -853,7 +856,10 @@ service cloud.firestore {
     }
 
     match /system_settings/{settingId} {
-      allow get: if isValidId(settingId) && isOrgMember(existing().organizationId);
+      allow get: if isValidId(settingId) && (
+        (resource == null && isSignedIn() && (isBootstrapAdmin() || (hasUserProfile() && isOrgMember(callerProfile().organizationId)))) ||
+        (resource != null && isOrgMember(existing().organizationId))
+      );
       allow list: if isSignedIn() && isOrgMember(resource.data.organizationId);
       allow create: if isSignedIn() && isValidId(settingId) && isValidOperationalPayload(incoming()) && isCreateIntegrity() &&
                     isAdminOrOwner(incoming().organizationId);

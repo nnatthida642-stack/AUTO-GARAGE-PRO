@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
-import { REPORT_CATALOG, ROLE_LABELS } from '../lib/constants';
+import { DEFAULT_ORG_ID, REPORT_CATALOG, ROLE_LABELS } from '../lib/constants';
 import {
   calcJobProfitability,
   exportRowsToCSV,
@@ -48,8 +48,8 @@ type HrEquipReportMode = 'employees' | 'equipment' | 'reports';
 
 export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = ({ mode }) => {
   const { userProfile, activeBranchId, branches, settings, can } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
   const calendar = settings?.dateCalendar || 'BE';
   const canSeeCompensation =
     userProfile?.role === 'super_admin' ||
@@ -75,6 +75,7 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
 
   // Employee modal
   const [empModalOpen, setEmpModalOpen] = useState(false);
+  const [savingEmp, setSavingEmp] = useState(false);
   const [empForm, setEmpForm] = useState({
     fullName: '',
     department: 'แผนกเคาะตัวถังและพ่นสี',
@@ -88,6 +89,7 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
 
   // Equipment modal
   const [toolModalOpen, setToolModalOpen] = useState(false);
+  const [savingTool, setSavingTool] = useState(false);
   const [toolForm, setToolForm] = useState({
     name: '',
     category: 'lift' as ToolEquipment['category'],
@@ -106,94 +108,168 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
 
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
-    const empId = makeDocId('emp');
-    const employeeCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'EMP');
-    await createAuditDoc(
-      'employees',
-      empId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        employeeCode,
-        fullName: empForm.fullName,
-        department: empForm.department,
-        position: empForm.position,
-        specialty: empForm.specialty,
-        role: empForm.role,
-        phone: empForm.phone,
-        hourlyRateSatang: toSatang(empForm.hourlyRateBaht),
-        commissionPercent: Number(empForm.commissionPercent || 0),
-        workStatus: 'available',
-        searchNormalized: normalizeThaiSearch(employeeCode, empForm.fullName, empForm.department, empForm.phone),
-      },
-      'active',
-    );
-    setEmpModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'เพิ่มข้อมูลพนักงานสำเร็จ', timer: 1400, showConfirmButton: false });
+    if (!userProfile || savingEmp) return;
+    const fullName = empForm.fullName.trim();
+    const department = empForm.department.trim();
+    const position = empForm.position.trim();
+    if (!fullName || !department || !position) {
+      await Swal.fire({ icon: 'warning', title: 'กรุณากรอกข้อมูลพนักงานให้ครบถ้วน' });
+      return;
+    }
+
+    setSavingEmp(true);
+    try {
+      const empId = makeDocId('emp');
+      const employeeCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'EMP');
+      const hourlyNum = Number(empForm.hourlyRateBaht || 0);
+      const safeHourly = Number.isFinite(hourlyNum) && hourlyNum >= 0 ? hourlyNum : 0;
+      const commNum = Number(empForm.commissionPercent || 0);
+      const safeComm = Number.isFinite(commNum) ? Math.min(100, Math.max(0, commNum)) : 0;
+
+      await createAuditDoc(
+        'employees',
+        empId,
+        orgId,
+        branchId,
+        userProfile.id,
+        {
+          employeeCode,
+          fullName,
+          department,
+          position,
+          specialty: empForm.specialty.trim() || 'ทั่วไป',
+          role: empForm.role,
+          phone: empForm.phone.trim(),
+          hourlyRateSatang: toSatang(safeHourly),
+          commissionPercent: safeComm,
+          workStatus: 'available',
+          searchNormalized: normalizeThaiSearch(employeeCode, fullName, department, empForm.phone),
+        },
+        'active',
+      );
+      setEmpForm({
+        fullName: '',
+        department: 'แผนกเคาะตัวถังและพ่นสี',
+        position: 'ช่างชำนาญการ',
+        specialty: 'เคาะ/ทำสี/ประกอบ',
+        role: 'body_tech',
+        phone: '',
+        hourlyRateBaht: 250,
+        commissionPercent: 5,
+      });
+      setEmpModalOpen(false);
+      await Swal.fire({
+        icon: 'success',
+        title: 'เพิ่มข้อมูลพนักงานสำเร็จ',
+        text: `รหัสพนักงาน ${employeeCode}`,
+        timer: 1400,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกพนักงานไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
+      });
+    } finally {
+      setSavingEmp(false);
+    }
   };
 
   const handleCreateTool = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
-    const toolId = makeDocId('eqp');
-    const assetCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'EQP');
-    await createAuditDoc(
-      'tools_equipment',
-      toolId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        assetCode,
-        name: toolForm.name,
-        category: toolForm.category,
-        machineStatus: 'operational',
-        nextPmDate: toolForm.nextPmDate,
-      },
-      'active',
-    );
-    setToolModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'เพิ่มเครื่องมือ/อุปกรณ์สำเร็จ', timer: 1400, showConfirmButton: false });
+    if (!userProfile || savingTool) return;
+    const toolName = toolForm.name.trim();
+    if (!toolName) {
+      await Swal.fire({ icon: 'warning', title: 'กรุณากรอกชื่อเครื่องมือ / เครื่องจักร' });
+      return;
+    }
+
+    setSavingTool(true);
+    try {
+      const toolId = makeDocId('eqp');
+      const assetCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'EQP');
+      await createAuditDoc(
+        'tools_equipment',
+        toolId,
+        orgId,
+        branchId,
+        userProfile.id,
+        {
+          assetCode,
+          name: toolName,
+          category: toolForm.category,
+          machineStatus: 'operational',
+          nextPmDate: toolForm.nextPmDate,
+        },
+        'active',
+      );
+      setToolForm({ name: '', category: 'lift', nextPmDate: todayBangkokISO() });
+      setToolModalOpen(false);
+      await Swal.fire({ icon: 'success', title: 'เพิ่มเครื่องมือ/อุปกรณ์สำเร็จ', timer: 1400, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกเครื่องมือไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
+      });
+    } finally {
+      setSavingTool(false);
+    }
   };
 
   const handleToggleBorrow = async (tool: ToolEquipment) => {
     if (!userProfile) return;
-    const isBorrowed = tool.machineStatus === 'in_use';
-    await updateAuditDoc('tools_equipment', tool.id, userProfile.id, {
-      machineStatus: isBorrowed ? 'operational' : 'in_use',
-      borrowedBy: isBorrowed ? '' : userProfile.displayName,
-    });
+    try {
+      const isBorrowed = tool.machineStatus === 'in_use';
+      await updateAuditDoc('tools_equipment', tool.id, userProfile.id, {
+        machineStatus: isBorrowed ? 'operational' : 'in_use',
+        borrowedBy: isBorrowed ? '' : userProfile.displayName,
+      });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'อัปเดตสถานะเครื่องมือไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const handleRecordPm = async (tool: ToolEquipment) => {
     if (!userProfile) return;
-    const nextDate = new Date();
-    nextDate.setMonth(nextDate.getMonth() + 3);
-    const nextPmDate = nextDate.toISOString().slice(0, 10);
-    await createAuditDoc(
-      'maintenance_records',
-      makeDocId('pm'),
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        toolId: tool.id,
-        assetCode: tool.assetCode,
-        toolName: tool.name,
-        maintenanceDate: todayBangkokISO(),
-        performedBy: userProfile.displayName,
-        notes: 'บำรุงรักษาตามรอบ (PM)',
-      },
-      'completed',
-    );
-    await updateAuditDoc('tools_equipment', tool.id, userProfile.id, {
-      machineStatus: 'operational',
-      lastMaintenanceDate: todayBangkokISO(),
-      nextPmDate,
-    });
-    await Swal.fire({ icon: 'success', title: 'บันทึกการบำรุงรักษา (PM) สำเร็จ', timer: 1400, showConfirmButton: false });
+    try {
+      const nextDate = new Date();
+      nextDate.setMonth(nextDate.getMonth() + 3);
+      const nextPmDate = nextDate.toISOString().slice(0, 10);
+      await createAuditDoc(
+        'maintenance_records',
+        makeDocId('pm'),
+        orgId,
+        branchId,
+        userProfile.id,
+        {
+          toolId: tool.id,
+          assetCode: tool.assetCode,
+          toolName: tool.name,
+          maintenanceDate: todayBangkokISO(),
+          performedBy: userProfile.displayName,
+          notes: 'บำรุงรักษาตามรอบ (PM)',
+        },
+        'completed',
+      );
+      await updateAuditDoc('tools_equipment', tool.id, userProfile.id, {
+        machineStatus: 'operational',
+        lastMaintenanceDate: todayBangkokISO(),
+        nextPmDate,
+      });
+      await Swal.fire({ icon: 'success', title: 'บันทึกการบำรุงรักษา (PM) สำเร็จ', timer: 1400, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึก PM ไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   // Compute live rows for all 25 reports
@@ -607,7 +683,7 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
 
         {empModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-            <form onSubmit={handleCreateEmployee} className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
+            <form onSubmit={handleCreateEmployee} className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold flex items-center gap-2"><UserCog className="h-4 w-4 text-[#2563EB]" /> เพิ่มพนักงานใหม่</h3>
                 <button type="button" onClick={() => setEmpModalOpen(false)} className="text-slate-500">ปิด</button>
@@ -639,16 +715,18 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
                 </div>
                 <div>
                   <label className="block font-medium mb-1">อัตราค่าแรง (บาท/ชม.)</label>
-                  <input type="number" min={0} value={empForm.hourlyRateBaht} onChange={(e) => setEmpForm({ ...empForm, hourlyRateBaht: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
+                  <input type="number" min={0} step="any" value={empForm.hourlyRateBaht} onChange={(e) => setEmpForm({ ...empForm, hourlyRateBaht: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
                 </div>
                 <div>
                   <label className="block font-medium mb-1">ค่าคอมมิชชั่น (%)</label>
-                  <input type="number" min={0} max={100} value={empForm.commissionPercent} onChange={(e) => setEmpForm({ ...empForm, commissionPercent: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
+                  <input type="number" min={0} max={100} step="any" value={empForm.commissionPercent} onChange={(e) => setEmpForm({ ...empForm, commissionPercent: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setEmpModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกพนักงาน</button>
+                <button type="submit" disabled={savingEmp} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+                  {savingEmp ? 'กำลังบันทึก...' : 'บันทึกพนักงาน'}
+                </button>
               </div>
             </form>
           </div>
@@ -727,7 +805,7 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
 
         {toolModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-            <form onSubmit={handleCreateTool} className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
+            <form onSubmit={handleCreateTool} className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-bold flex items-center gap-2"><Wrench className="h-4 w-4 text-[#2563EB]" /> เพิ่มเครื่องมือและอุปกรณ์</h3>
                 <button type="button" onClick={() => setToolModalOpen(false)} className="text-slate-500">ปิด</button>
@@ -755,7 +833,9 @@ export const HrEquipmentReportsModule: React.FC<{ mode: HrEquipReportMode }> = (
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setToolModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกเครื่องมือ</button>
+                <button type="submit" disabled={savingTool} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50">
+                  {savingTool ? 'กำลังบันทึก...' : 'บันทึกเครื่องมือ'}
+                </button>
               </div>
             </form>
           </div>

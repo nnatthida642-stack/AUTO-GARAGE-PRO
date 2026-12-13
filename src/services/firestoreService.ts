@@ -150,12 +150,14 @@ export async function createAuditDoc<T extends Record<string, unknown>>(
   status = 'active',
 ): Promise<string> {
   const path = `${collectionName}/${docId}`;
+  const safeOrgId = orgId || DEFAULT_ORG_ID;
+  const safeBranchId = !branchId || branchId === 'all' ? DEFAULT_BRANCH_ID : branchId;
   try {
     const payload = stripUndefined({
       ...data,
       id: docId,
-      organizationId: orgId,
-      branchId,
+      organizationId: safeOrgId,
+      branchId: safeBranchId,
       status,
       isDeleted: false,
       createdAt: serverTimestamp(),
@@ -255,9 +257,11 @@ export async function generateDocumentNumber(
   userId: string,
   prefix: string,
 ): Promise<string> {
+  const safeOrgId = orgId || DEFAULT_ORG_ID;
+  const safeBranchId = !branchId || branchId === 'all' ? DEFAULT_BRANCH_ID : branchId;
   const now = new Date();
   const yyyymm = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const seqId = `${orgId}_${prefix}_${yyyymm}`;
+  const seqId = `${safeOrgId}_${prefix}_${yyyymm}`;
   const seqRef = doc(db, 'document_sequences', seqId);
 
   try {
@@ -266,8 +270,8 @@ export async function generateDocumentNumber(
       if (!snap.exists()) {
         tx.set(seqRef, {
           id: seqId,
-          organizationId: orgId,
-          branchId,
+          organizationId: safeOrgId,
+          branchId: safeBranchId,
           prefix,
           period: yyyymm,
           lastNumber: 1,

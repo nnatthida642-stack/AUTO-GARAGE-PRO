@@ -198,22 +198,26 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
   const handleSaveOrgSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile || !organization) return;
-    await updateAuditDoc('organizations', organization.id, userProfile.id, {
-      name: orgName,
-      phone: orgPhone,
-      taxId: orgTaxId,
-      address: orgAddress,
-      vatRate: Number(vatRate),
-      dateCalendar,
-    });
-    await updateAuditDoc('system_settings', 'default', userProfile.id, {
-      vatRate: Number(vatRate),
-      dateCalendar,
-      defaultWarrantyMonths: Number(warrantyMonths),
-      documentFooterNote: footerNote,
-    });
-    await refreshContext();
-    await Swal.fire({ icon: 'success', title: 'บันทึกการตั้งค่าระบบเรียบร้อยแล้ว', timer: 1500, showConfirmButton: false });
+    try {
+      await updateAuditDoc('organizations', organization.id, userProfile.id, {
+        name: orgName,
+        phone: orgPhone,
+        taxId: orgTaxId,
+        address: orgAddress,
+        vatRate: Number(vatRate),
+        dateCalendar,
+      });
+      await updateAuditDoc('system_settings', 'default', userProfile.id, {
+        vatRate: Number(vatRate),
+        dateCalendar,
+        defaultWarrantyMonths: Number(warrantyMonths),
+        documentFooterNote: footerNote,
+      });
+      await refreshContext();
+      await Swal.fire({ icon: 'success', title: 'บันทึกการตั้งค่าระบบเรียบร้อยแล้ว', timer: 1500, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'บันทึกไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
   };
 
   const handleUpdateUserRole = async (u: UserAccount, newRole: RoleKey, newStatus: UserAccount['status']) => {
@@ -222,36 +226,44 @@ export const MessagesSettingsModule: React.FC<{ mode: MsgSettingsMode }> = ({ mo
       await Swal.fire({ icon: 'warning', title: 'ไม่สามารถลดสิทธิ์บัญชีผู้ดูแลหลักได้' });
       return;
     }
-    await updateAuditDoc('users', u.id, userProfile.id, {
-      role: newRole,
-      status: newStatus,
-    });
-    await Swal.fire({ icon: 'success', title: 'อัปเดตสิทธิ์ผู้ใช้งานแล้ว', timer: 1200, showConfirmButton: false });
+    try {
+      await updateAuditDoc('users', u.id, userProfile.id, {
+        role: newRole,
+        status: newStatus,
+      });
+      await Swal.fire({ icon: 'success', title: 'อัปเดตสิทธิ์ผู้ใช้งานแล้ว', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'อัปเดตสิทธิ์ไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
   };
 
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile) return;
-    const brId = makeDocId('br');
-    await createAuditDoc(
-      'branches',
-      brId,
-      orgId,
-      brId,
-      userProfile.id,
-      {
-        code: branchForm.code,
-        name: branchForm.name,
-        phone: branchForm.phone,
-        address: branchForm.address,
-        taxBranchCode: '00001',
-        dailyCapacity: Number(branchForm.dailyCapacity || 10),
-      },
-      'active',
-    );
-    await refreshContext();
-    setBranchModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'เพิ่มสาขาใหม่สำเร็จ' });
+    try {
+      const brId = makeDocId('br');
+      await createAuditDoc(
+        'branches',
+        brId,
+        orgId,
+        brId,
+        userProfile.id,
+        {
+          code: branchForm.code,
+          name: branchForm.name,
+          phone: branchForm.phone,
+          address: branchForm.address,
+          taxBranchCode: '00001',
+          dailyCapacity: Number(branchForm.dailyCapacity || 10),
+        },
+        'active',
+      );
+      await refreshContext();
+      setBranchModalOpen(false);
+      await Swal.fire({ icon: 'success', title: 'เพิ่มสาขาใหม่สำเร็จ' });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'เพิ่มสาขาไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
   };
 
   const handleExportJsonBackup = () => {
