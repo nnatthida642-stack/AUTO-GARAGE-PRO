@@ -261,8 +261,16 @@ export const CrmVehiclesModule: React.FC<{ mode: 'customers' | 'vehicles' }> = (
       confirmButtonColor: '#EF4444',
     });
     if (!res.isConfirmed) return;
-    await softDeleteAuditDoc(collection, id, orgId, branchId, userProfile.id);
-    await Swal.fire({ icon: 'success', title: 'ลบรายการเรียบร้อย', timer: 1200, showConfirmButton: false });
+    try {
+      await softDeleteAuditDoc(collection, id, orgId, branchId, userProfile.id);
+      await Swal.fire({ icon: 'success', title: 'ลบรายการเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการลบข้อมูล',
+      });
+    }
   };
 
   const state = mode === 'customers' ? customersState : vehiclesState;
@@ -372,15 +380,23 @@ export const CrmVehiclesModule: React.FC<{ mode: 'customers' | 'vehicles' }> = (
                         {formatTHB(c.outstandingBalanceSatang || 0)}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex items-center gap-1.5">
                           {can('customers', 'edit') && (
-                            <button onClick={() => openEditCustomer(c)} className="p-1.5 text-slate-500 hover:text-[#2563EB]">
-                              <Edit3 className="h-4 w-4" />
+                            <button
+                              type="button"
+                              onClick={() => openEditCustomer(c)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" /> แก้ไข
                             </button>
                           )}
                           {can('customers', 'delete') && (
-                            <button onClick={() => void handleDelete('customers', c.id, c.fullName)} className="p-1.5 text-slate-500 hover:text-[#EF4444]">
-                              <Trash2 className="h-4 w-4" />
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete('customers', c.id, c.fullName)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> ลบ
                             </button>
                           )}
                         </div>
@@ -417,15 +433,23 @@ export const CrmVehiclesModule: React.FC<{ mode: 'customers' | 'vehicles' }> = (
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   {can('vehicles', 'edit') && (
-                    <button onClick={() => openEditVehicle(v)} className="p-1.5 text-slate-400 hover:text-[#2563EB]">
-                      <Edit3 className="h-4 w-4" />
+                    <button
+                      type="button"
+                      onClick={() => openEditVehicle(v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" /> แก้ไข
                     </button>
                   )}
                   {can('vehicles', 'delete') && (
-                    <button onClick={() => void handleDelete('vehicles', v.id, v.plateNumber)} className="p-1.5 text-slate-400 hover:text-[#EF4444]">
-                      <Trash2 className="h-4 w-4" />
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete('vehicles', v.id, v.plateNumber)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> ลบ
                     </button>
                   )}
                 </div>

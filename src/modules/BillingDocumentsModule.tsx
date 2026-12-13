@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  FileText, Plus, Trash2, Printer, Save, Copy, Sparkles, Search, Download, X, FileSpreadsheet,
+  FileText, Plus, Trash2, Printer, Save, Copy, Sparkles, Search, Download, X, FileSpreadsheet, Edit3,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
+import { DEFAULT_BRANCH_ID, DEFAULT_ORG_ID } from '../lib/constants';
 import {
   exportRowsToExcel,
   formatTHB,
@@ -14,7 +15,7 @@ import {
   toSatang,
   todayBangkokISO,
 } from '../lib/formatters';
-import { createAuditDoc, generateDocumentNumber, makeDocId } from '../services/firestoreService';
+import { createAuditDoc, generateDocumentNumber, makeDocId, updateAuditDoc } from '../services/firestoreService';
 import type {
   BillingDocType,
   BillingLineItem,
@@ -54,8 +55,8 @@ const DOC_TYPE_TABS: Array<{ key: BillingDocType; label: string; prefix: string;
 
 export const BillingDocumentsModule: React.FC = () => {
   const { userProfile, activeBranchId, settings, can } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
   const calendar = settings?.dateCalendar || 'BE';
 
   const invoicesState = useFirestoreCollection<Invoice>('invoices', { realtime: true });
@@ -65,6 +66,7 @@ export const BillingDocumentsModule: React.FC = () => {
   const quotationsState = useFirestoreCollection<Quotation>('quotations');
 
   const [viewMode, setViewMode] = useState<'create' | 'history'>('create');
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string | null>(null);
   const [docType, setDocType] = useState<BillingDocType>('cash_bill');
   const [bookNumber, setBookNumber] = useState(DEFAULT_NATCHAROENYONT_ISSUER.bookNumber);
   const [invoiceNumber, setInvoiceNumber] = useState('2102');
@@ -116,6 +118,7 @@ export const BillingDocumentsModule: React.FC = () => {
   };
 
   const handleLoadPhotoPreset = () => {
+    setEditingInvoiceId(null);
     setDocType('cash_bill');
     setIssuerName(DEFAULT_NATCHAROENYONT_ISSUER.issuerName);
     setIssuerAddress(DEFAULT_NATCHAROENYONT_ISSUER.issuerAddress);
@@ -283,63 +286,75 @@ export const BillingDocumentsModule: React.FC = () => {
     }
     setSaving(true);
     try {
-      const invId = makeDocId('bill');
       const isPaidDoc = docType === 'cash_bill' || docType === 'receipt' || docType === 'receipt_tax_invoice';
       const job = jobsState.data.find((j) => j.id === selectedJobId);
       const cust = customersState.data.find((c) => c.id === selectedCustomerId);
+      const existingInv = editingInvoiceId
+        ? invoicesState.data.find((i) => i.id === editingInvoiceId)
+        : undefined;
 
-      await createAuditDoc(
-        'invoices',
-        invId,
-        orgId,
-        branchId,
-        userProfile.id,
-        {
-          invoiceNumber: computedBill.invoiceNumber,
-          bookNumber: computedBill.bookNumber,
-          docType,
-          docDate: computedBill.docDate,
-          jobId: job?.id,
-          jobNumber: job?.jobNumber,
-          customerId: cust?.id || 'walk_in',
-          customerName: computedBill.customerName,
-          customerAddress: computedBill.customerAddress,
-          customerTaxId: computedBill.customerTaxId,
-          customerBranchType: computedBill.customerBranchType,
-          customerBranchCode: computedBill.customerBranchCode,
-          vehicleId: job?.vehicleId,
-          plateNumber: computedBill.plateNumber,
-          vehicleSummary: computedBill.vehicleSummary,
-          issuerName: computedBill.issuerName,
-          issuerAddress: computedBill.issuerAddress,
-          issuerPhone: computedBill.issuerPhone,
-          issuerTaxId: computedBill.issuerTaxId,
-          vatMode: computedBill.vatMode,
-          items: computedBill.items,
-          discountSatang: computedBill.discountSatang,
-          subtotalSatang: computedBill.subtotalSatang,
-          vatRate: computedBill.vatRate,
-          vatSatang: computedBill.vatSatang,
-          grandTotalSatang: computedBill.grandTotalSatang,
-          paidSatang: isPaidDoc ? computedBill.grandTotalSatang : 0,
-          balanceDueSatang: isPaidDoc ? 0 : computedBill.grandTotalSatang,
-          dueDate: computedBill.dueDate || computedBill.docDate,
-          paymentMethod: computedBill.paymentMethod,
-          paymentStatus: isPaidDoc ? 'paid' : 'unpaid',
-          notes: computedBill.notes || '',
-          searchNormalized: normalizeThaiSearch(
-            computedBill.invoiceNumber,
-            computedBill.bookNumber,
-            computedBill.customerName,
-            computedBill.plateNumber,
-          ),
-        },
-        'posted',
-      );
+      const payload = {
+        invoiceNumber: computedBill.invoiceNumber,
+        bookNumber: computedBill.bookNumber,
+        docType,
+        docDate: computedBill.docDate,
+        jobId: job?.id ?? existingInv?.jobId,
+        jobNumber: job?.jobNumber ?? existingInv?.jobNumber,
+        customerId: cust?.id || existingInv?.customerId || 'walk_in',
+        customerName: computedBill.customerName,
+        customerAddress: computedBill.customerAddress,
+        customerTaxId: computedBill.customerTaxId,
+        customerBranchType: computedBill.customerBranchType,
+        customerBranchCode: computedBill.customerBranchCode,
+        vehicleId: job?.vehicleId ?? existingInv?.vehicleId,
+        plateNumber: computedBill.plateNumber,
+        vehicleSummary: computedBill.vehicleSummary,
+        issuerName: computedBill.issuerName,
+        issuerAddress: computedBill.issuerAddress,
+        issuerPhone: computedBill.issuerPhone,
+        issuerTaxId: computedBill.issuerTaxId,
+        vatMode: computedBill.vatMode,
+        items: computedBill.items,
+        discountSatang: computedBill.discountSatang,
+        subtotalSatang: computedBill.subtotalSatang,
+        vatRate: computedBill.vatRate,
+        vatSatang: computedBill.vatSatang,
+        grandTotalSatang: computedBill.grandTotalSatang,
+        paidSatang: isPaidDoc ? computedBill.grandTotalSatang : 0,
+        balanceDueSatang: isPaidDoc ? 0 : computedBill.grandTotalSatang,
+        dueDate: computedBill.dueDate || computedBill.docDate,
+        paymentMethod: computedBill.paymentMethod,
+        paymentStatus: isPaidDoc ? 'paid' : 'unpaid',
+        notes: computedBill.notes || '',
+        searchNormalized: normalizeThaiSearch(
+          computedBill.invoiceNumber,
+          computedBill.bookNumber,
+          computedBill.customerName,
+          computedBill.plateNumber,
+        ),
+      };
+
+      if (editingInvoiceId) {
+        await updateAuditDoc('invoices', editingInvoiceId, userProfile.id, payload);
+        setEditingInvoiceId(null);
+      } else {
+        const invId = makeDocId('bill');
+        await createAuditDoc(
+          'invoices',
+          invId,
+          orgId,
+          branchId,
+          userProfile.id,
+          payload,
+          'posted',
+        );
+      }
 
       await Swal.fire({
         icon: 'success',
-        title: `บันทึก ${BILLING_DOC_TYPE_LABELS[docType]} สำเร็จ`,
+        title: editingInvoiceId
+          ? `แก้ไข ${BILLING_DOC_TYPE_LABELS[docType]} สำเร็จ`
+          : `บันทึก ${BILLING_DOC_TYPE_LABELS[docType]} สำเร็จ`,
         text: `เล่มที่ ${computedBill.bookNumber} เลขที่ ${computedBill.invoiceNumber}`,
         timer: 1500,
         showConfirmButton: false,
@@ -402,12 +417,13 @@ export const BillingDocumentsModule: React.FC = () => {
     };
   };
 
-  const handleLoadFromSaved = (inv: Invoice) => {
+  const populateEditorFromSaved = (inv: Invoice) => {
     const b = invoiceToThaiBill(inv);
     setDocType(b.docType);
     setBookNumber(b.bookNumber);
     setInvoiceNumber(b.invoiceNumber);
     setDocDate(b.docDate);
+    setDueDate(b.dueDate || b.docDate);
     setIssuerName(b.issuerName);
     setIssuerAddress(b.issuerAddress);
     setIssuerPhone(b.issuerPhone);
@@ -435,6 +451,48 @@ export const BillingDocumentsModule: React.FC = () => {
       })),
     );
     setViewMode('create');
+  };
+
+  const handleLoadFromSaved = (inv: Invoice) => {
+    setEditingInvoiceId(null);
+    populateEditorFromSaved(inv);
+  };
+
+  const handleEditSaved = (inv: Invoice) => {
+    setEditingInvoiceId(inv.id);
+    populateEditorFromSaved(inv);
+  };
+
+  const handleDeleteSaved = async (inv: Invoice) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบเอกสารเลขที่ ${inv.invoiceNumber}?`,
+      text: `${BILLING_DOC_TYPE_LABELS[inv.docType] || inv.docType} · ${inv.customerName}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบเอกสาร',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await updateAuditDoc('invoices', inv.id, userProfile.id, {
+        isDeleted: true,
+        status: 'voided',
+        paymentStatus: 'voided',
+        balanceDueSatang: 0,
+      });
+      if (editingInvoiceId === inv.id) {
+        setEditingInvoiceId(null);
+      }
+      await Swal.fire({ icon: 'success', title: 'ลบเอกสารเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบเอกสารไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const filteredHistory = useMemo(() => {
@@ -519,6 +577,22 @@ export const BillingDocumentsModule: React.FC = () => {
               <Sparkles className="h-3.5 w-3.5" /> โหลดตัวอย่างบิลตามรูป (ณัฐเจริญยนต์)
             </button>
           </div>
+
+          {/* Editing Banner */}
+          {editingInvoiceId && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs">
+              <div className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                <Edit3 className="h-4 w-4" /> กำลังแก้ไขเอกสารเดิม: เล่มที่ {bookNumber} เลขที่ {invoiceNumber}
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingInvoiceId(null)}
+                className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1 font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100"
+              >
+                ยกเลิกการแก้ไข (บันทึกเป็นใบใหม่)
+              </button>
+            </div>
+          )}
 
           {/* Main Split: Left Form + Right Live Paper Preview */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -751,14 +825,15 @@ export const BillingDocumentsModule: React.FC = () => {
 
               {/* Action Buttons */}
               <div className="flex flex-wrap gap-2 pt-2">
-                {can('billing_docs', 'create') && (
+                {((editingInvoiceId && can('billing_docs', 'edit')) || (!editingInvoiceId && can('billing_docs', 'create'))) && (
                   <button
                     type="button"
                     disabled={saving}
                     onClick={() => void handleSaveDocument(false)}
                     className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2.5 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                   >
-                    <Save className="h-4 w-4" /> {saving ? 'กำลังบันทึก...' : 'บันทึกเอกสาร'}
+                    <Save className="h-4 w-4" />{' '}
+                    {saving ? 'กำลังบันทึก...' : editingInvoiceId ? 'บันทึกการแก้ไขเอกสาร' : 'บันทึกเอกสาร'}
                   </button>
                 )}
                 <button
@@ -885,7 +960,7 @@ export const BillingDocumentsModule: React.FC = () => {
                         {formatTHB(inv.grandTotalSatang)}
                       </td>
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setPrintPreviewModal({ bill: invoiceToThaiBill(inv), bothCopies: false })}
@@ -900,6 +975,24 @@ export const BillingDocumentsModule: React.FC = () => {
                           >
                             <Copy className="h-3.5 w-3.5" /> คัดลอกแก้ไข
                           </button>
+                          {can('billing_docs', 'edit') && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditSaved(inv)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" /> แก้ไข
+                            </button>
+                          )}
+                          {can('billing_docs', 'delete') && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSaved(inv)}
+                              className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-1 font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> ลบ
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -1,16 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  Package, ShoppingCart, Truck, Plus, QrCode, ArrowDownUp, AlertTriangle, CheckCircle2,
+  Package, ShoppingCart, Truck, Plus, QrCode, ArrowDownUp, AlertTriangle, CheckCircle2, Edit3, Trash2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
+import { DEFAULT_BRANCH_ID, DEFAULT_ORG_ID } from '../lib/constants';
 import { formatTHB, formatThaiDate, fromSatang, normalizeThaiSearch, toSatang, todayBangkokISO } from '../lib/formatters';
 import {
   createAuditDoc,
   executeStockMovement,
   generateDocumentNumber,
   makeDocId,
+  softDeleteAuditDoc,
   updateAuditDoc,
 } from '../services/firestoreService';
 import type { JobOrder, Product, PurchaseOrder, StockMovement, Supplier } from '../types/garage';
@@ -33,8 +35,8 @@ const PRODUCT_CATEGORIES: Array<{ value: Product['category']; label: string }> =
 
 export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode }) => {
   const { userProfile, activeBranchId, settings, can } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
   const calendar = settings?.dateCalendar || 'BE';
 
   const productsState = useFirestoreCollection<Product>('products', { realtime: true });
@@ -48,6 +50,8 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   // Product modal
   const [prodModalOpen, setProdModalOpen] = useState(false);
+  const [editingProdId, setEditingProdId] = useState<string | null>(null);
+  const [savingProd, setSavingProd] = useState(false);
   const [prodForm, setProdForm] = useState({
     partNumber: '',
     barcode: '',
@@ -80,6 +84,8 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   // Supplier modal
   const [supModalOpen, setSupModalOpen] = useState(false);
+  const [editingSupId, setEditingSupId] = useState<string | null>(null);
+  const [savingSup, setSavingSup] = useState(false);
   const [supForm, setSupForm] = useState({
     name: '',
     contactName: '',
@@ -104,61 +110,172 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
     [productsState.data],
   );
 
-  const handleCreateProduct = async (e: React.FormEvent) => {
+  const openNewProduct = () => {
+    setEditingProdId(null);
+    setProdForm({
+      partNumber: '',
+      barcode: '',
+      name: '',
+      category: 'spare_part',
+      brand: '',
+      compatibleModels: '',
+      unit: 'ชิ้น',
+      costBaht: 0,
+      sellPriceBaht: 0,
+      minStock: 2,
+      maxStock: 50,
+      reorderPoint: 5,
+      binLocation: 'A1-01',
+      supplierId: '',
+      initialQty: 0,
+    });
+    setProdModalOpen(true);
+  };
+
+  const openEditProduct = (p: Product) => {
+    setEditingProdId(p.id);
+    setProdForm({
+      partNumber: p.partNumber || '',
+      barcode: p.barcode || '',
+      name: p.name,
+      category: p.category,
+      brand: p.brand || '',
+      compatibleModels: p.compatibleModels || '',
+      unit: p.unit || 'ชิ้น',
+      costBaht: fromSatang(p.costSatang || 0),
+      sellPriceBaht: fromSatang(p.sellPriceSatang || 0),
+      minStock: Number(p.minStock || 0),
+      maxStock: Number(p.maxStock || 0),
+      reorderPoint: Number(p.reorderPoint || 0),
+      binLocation: p.binLocation || 'A1-01',
+      supplierId: p.supplierId || '',
+      initialQty: 0,
+    });
+    setProdModalOpen(true);
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile) return;
-    const prodId = makeDocId('prd');
-    const itemCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'SKU');
-    const sup = suppliersState.data.find((s) => s.id === prodForm.supplierId);
-    const costSatang = toSatang(prodForm.costBaht);
+    setSavingProd(true);
+    try {
+      const sup = suppliersState.data.find((s) => s.id === prodForm.supplierId);
+      const costSatang = toSatang(prodForm.costBaht);
 
-    await createAuditDoc(
-      'products',
-      prodId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        itemCode,
-        partNumber: prodForm.partNumber || itemCode,
-        barcode: prodForm.barcode || itemCode,
-        name: prodForm.name,
-        category: prodForm.category,
-        brand: prodForm.brand || '-',
-        compatibleModels: prodForm.compatibleModels,
-        unit: prodForm.unit,
-        costSatang,
-        sellPriceSatang: toSatang(prodForm.sellPriceBaht),
-        minStock: Number(prodForm.minStock || 0),
-        maxStock: Number(prodForm.maxStock || 0),
-        reorderPoint: Number(prodForm.reorderPoint || 0),
-        warehouseId: 'wh_main',
-        binLocation: prodForm.binLocation,
-        supplierId: sup?.id || '',
-        supplierName: sup?.name || '',
-        quantityOnHand: 0,
-        reservedQty: 0,
-        searchNormalized: normalizeThaiSearch(itemCode, prodForm.partNumber, prodForm.barcode, prodForm.name, prodForm.brand),
-      },
-      'active',
-    );
+      if (editingProdId) {
+        const existing = productsState.data.find((p) => p.id === editingProdId);
+        await updateAuditDoc('products', editingProdId, userProfile.id, {
+          partNumber: prodForm.partNumber || existing?.partNumber || existing?.itemCode || '',
+          barcode: prodForm.barcode || existing?.barcode || existing?.itemCode || '',
+          name: prodForm.name,
+          category: prodForm.category,
+          brand: prodForm.brand || '-',
+          compatibleModels: prodForm.compatibleModels,
+          unit: prodForm.unit,
+          costSatang,
+          sellPriceSatang: toSatang(prodForm.sellPriceBaht),
+          minStock: Number(prodForm.minStock || 0),
+          maxStock: Number(prodForm.maxStock || 0),
+          reorderPoint: Number(prodForm.reorderPoint || 0),
+          binLocation: prodForm.binLocation,
+          supplierId: sup?.id || '',
+          supplierName: sup?.name || '',
+          searchNormalized: normalizeThaiSearch(
+            existing?.itemCode || '',
+            prodForm.partNumber,
+            prodForm.barcode,
+            prodForm.name,
+            prodForm.brand,
+          ),
+        });
+        setProdModalOpen(false);
+        setEditingProdId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขข้อมูลสินค้าสำเร็จ', timer: 1400, showConfirmButton: false });
+      } else {
+        const prodId = makeDocId('prd');
+        const itemCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'SKU');
 
-    if (prodForm.initialQty > 0) {
-      await executeStockMovement({
-        orgId,
-        branchId,
-        userId: userProfile.id,
-        productId: prodId,
-        movementType: 'receive',
-        quantity: Number(prodForm.initialQty),
-        unitCostSatang: costSatang,
-        referenceNo: 'OPENING',
-        notes: 'ยอดยกมาเริ่มต้น',
+        await createAuditDoc(
+          'products',
+          prodId,
+          orgId,
+          branchId,
+          userProfile.id,
+          {
+            itemCode,
+            partNumber: prodForm.partNumber || itemCode,
+            barcode: prodForm.barcode || itemCode,
+            name: prodForm.name,
+            category: prodForm.category,
+            brand: prodForm.brand || '-',
+            compatibleModels: prodForm.compatibleModels,
+            unit: prodForm.unit,
+            costSatang,
+            sellPriceSatang: toSatang(prodForm.sellPriceBaht),
+            minStock: Number(prodForm.minStock || 0),
+            maxStock: Number(prodForm.maxStock || 0),
+            reorderPoint: Number(prodForm.reorderPoint || 0),
+            warehouseId: 'wh_main',
+            binLocation: prodForm.binLocation,
+            supplierId: sup?.id || '',
+            supplierName: sup?.name || '',
+            quantityOnHand: 0,
+            reservedQty: 0,
+            searchNormalized: normalizeThaiSearch(itemCode, prodForm.partNumber, prodForm.barcode, prodForm.name, prodForm.brand),
+          },
+          'active',
+        );
+
+        if (prodForm.initialQty > 0) {
+          await executeStockMovement({
+            orgId,
+            branchId,
+            userId: userProfile.id,
+            productId: prodId,
+            movementType: 'receive',
+            quantity: Number(prodForm.initialQty),
+            unitCostSatang: costSatang,
+            referenceNo: 'OPENING',
+            notes: 'ยอดยกมาเริ่มต้น',
+          });
+        }
+
+        setProdModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'เพิ่มสินค้าในคลังสำเร็จ', timer: 1400, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกข้อมูลสินค้าไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingProd(false);
+    }
+  };
+
+  const handleDeleteProduct = async (p: Product) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบสินค้า ${p.name}?`,
+      text: `รหัส ${p.itemCode} · ระบบจะซ่อนรายการนี้และบันทึกประวัติการลบ (Audit Log)`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบสินค้า',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('products', p.id, orgId, branchId, userProfile.id, `ลบสินค้า ${p.itemCode}`);
+      await Swal.fire({ icon: 'success', title: 'ลบสินค้าเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบสินค้าไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
       });
     }
-
-    setProdModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'เพิ่มสินค้าในคลังสำเร็จ', timer: 1400, showConfirmButton: false });
   };
 
   const handleExecuteMovement = async (e: React.FormEvent) => {
@@ -194,34 +311,122 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
     }
   };
 
-  const handleCreateSupplier = async (e: React.FormEvent) => {
+  const openNewSupplier = () => {
+    setEditingSupId(null);
+    setSupForm({
+      name: '',
+      contactName: '',
+      phone: '',
+      address: '',
+      taxId: '',
+      creditDays: 30,
+      avgDeliveryDays: 2,
+      rating: 5,
+    });
+    setSupModalOpen(true);
+  };
+
+  const openEditSupplier = (s: Supplier) => {
+    setEditingSupId(s.id);
+    setSupForm({
+      name: s.name,
+      contactName: s.contactName || '',
+      phone: s.phone || '',
+      address: s.address || '',
+      taxId: s.taxId || '',
+      creditDays: Number(s.creditDays || 0),
+      avgDeliveryDays: Number(s.avgDeliveryDays || 1),
+      rating: Number(s.rating || 5),
+    });
+    setSupModalOpen(true);
+  };
+
+  const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile) return;
-    const supId = makeDocId('sup');
-    const supplierCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'SUP');
-    await createAuditDoc(
-      'suppliers',
-      supId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        supplierCode,
-        name: supForm.name,
-        contactName: supForm.contactName,
-        phone: supForm.phone,
-        address: supForm.address,
-        taxId: supForm.taxId,
-        creditDays: Number(supForm.creditDays || 0),
-        avgDeliveryDays: Number(supForm.avgDeliveryDays || 1),
-        rating: Number(supForm.rating || 5),
-        totalPurchasedSatang: 0,
-        searchNormalized: normalizeThaiSearch(supplierCode, supForm.name, supForm.contactName, supForm.phone),
-      },
-      'active',
-    );
-    setSupModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'เพิ่มผู้จำหน่ายสำเร็จ', timer: 1400, showConfirmButton: false });
+    setSavingSup(true);
+    try {
+      if (editingSupId) {
+        const existing = suppliersState.data.find((s) => s.id === editingSupId);
+        await updateAuditDoc('suppliers', editingSupId, userProfile.id, {
+          name: supForm.name,
+          contactName: supForm.contactName,
+          phone: supForm.phone,
+          address: supForm.address,
+          taxId: supForm.taxId,
+          creditDays: Number(supForm.creditDays || 0),
+          avgDeliveryDays: Number(supForm.avgDeliveryDays || 1),
+          rating: Number(supForm.rating || 5),
+          searchNormalized: normalizeThaiSearch(
+            existing?.supplierCode || '',
+            supForm.name,
+            supForm.contactName,
+            supForm.phone,
+          ),
+        });
+        setSupModalOpen(false);
+        setEditingSupId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขข้อมูลผู้จำหน่ายสำเร็จ', timer: 1400, showConfirmButton: false });
+      } else {
+        const supId = makeDocId('sup');
+        const supplierCode = await generateDocumentNumber(orgId, branchId, userProfile.id, 'SUP');
+        await createAuditDoc(
+          'suppliers',
+          supId,
+          orgId,
+          branchId,
+          userProfile.id,
+          {
+            supplierCode,
+            name: supForm.name,
+            contactName: supForm.contactName,
+            phone: supForm.phone,
+            address: supForm.address,
+            taxId: supForm.taxId,
+            creditDays: Number(supForm.creditDays || 0),
+            avgDeliveryDays: Number(supForm.avgDeliveryDays || 1),
+            rating: Number(supForm.rating || 5),
+            totalPurchasedSatang: 0,
+            searchNormalized: normalizeThaiSearch(supplierCode, supForm.name, supForm.contactName, supForm.phone),
+          },
+          'active',
+        );
+        setSupModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'เพิ่มผู้จำหน่ายสำเร็จ', timer: 1400, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกผู้จำหน่ายไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingSup(false);
+    }
+  };
+
+  const handleDeleteSupplier = async (s: Supplier) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบผู้จำหน่าย ${s.name}?`,
+      text: 'ระบบจะซ่อนรายการนี้และบันทึกประวัติการลบ (Audit Log)',
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบผู้จำหน่าย',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('suppliers', s.id, orgId, branchId, userProfile.id, `ลบผู้จำหน่าย ${s.supplierCode}`);
+      await Swal.fire({ icon: 'success', title: 'ลบผู้จำหน่ายเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบผู้จำหน่ายไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const handleCreatePO = async (e: React.FormEvent) => {
@@ -395,7 +600,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
                   <ArrowDownUp className="h-4 w-4" /> รับเข้า / เบิกจ่าย
                 </button>
                 <button
-                  onClick={() => setProdModalOpen(true)}
+                  onClick={openNewProduct}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-700"
                 >
                   <Plus className="h-4 w-4" /> เพิ่มสินค้าใหม่
@@ -422,7 +627,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
             title="ยังไม่มีรายการสินค้าในคลัง"
             description="เพิ่มทะเบียนอะไหล่ สีพ่นรถยนต์ และวัสดุสิ้นเปลือง เพื่อรองรับการรับเข้า เบิกใช้เข้าใบสั่งซ่อม และติดตามสต๊อกคงเหลือ"
             actionLabel={can('inventory', 'create') ? 'เพิ่มสินค้าใหม่' : undefined}
-            onAction={() => setProdModalOpen(true)}
+            onAction={openNewProduct}
           />
         ) : (
           <div className="overflow-x-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -460,23 +665,43 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
                         {p.quantityOnHand} {p.unit}
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => {
-                            setMoveForm({
-                              productId: p.id,
-                              movementType: 'issue',
-                              quantity: 1,
-                              unitCostBaht: fromSatang(p.costSatang),
-                              jobId: '',
-                              referenceNo: '',
-                              notes: '',
-                            });
-                            setMoveModalOpen(true);
-                          }}
-                          className="rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] hover:border-[#2563EB]"
-                        >
-                          เบิก/รับ
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => {
+                              setMoveForm({
+                                productId: p.id,
+                                movementType: 'issue',
+                                quantity: 1,
+                                unitCostBaht: fromSatang(p.costSatang),
+                                jobId: '',
+                                referenceNo: '',
+                                notes: '',
+                              });
+                              setMoveModalOpen(true);
+                            }}
+                            className="rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] hover:border-[#2563EB]"
+                          >
+                            เบิก/รับ
+                          </button>
+                          {can('inventory', 'edit') && (
+                            <button
+                              type="button"
+                              onClick={() => openEditProduct(p)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                            >
+                              <Edit3 className="h-3 w-3" /> แก้ไข
+                            </button>
+                          )}
+                          {can('inventory', 'delete') && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteProduct(p)}
+                              className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              <Trash2 className="h-3 w-3" /> ลบ
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -526,12 +751,12 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
           </div>
         )}
 
-        {/* Create Product Modal */}
+        {/* Create / Edit Product Modal */}
         {prodModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-            <form onSubmit={handleCreateProduct} className="w-full max-w-xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 my-auto">
+            <form onSubmit={handleSaveProduct} className="w-full max-w-xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 my-auto">
               <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold">เพิ่มสินค้า / อะไหล่ใหม่</h3>
+                <h3 className="text-base font-bold">{editingProdId ? 'แก้ไขข้อมูลสินค้า / อะไหล่' : 'เพิ่มสินค้า / อะไหล่ใหม่'}</h3>
                 <button type="button" onClick={() => setProdModalOpen(false)} className="text-xs text-slate-500">ปิด</button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -558,17 +783,19 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
                   <input required value={prodForm.unit} onChange={(e) => setProdForm({ ...prodForm, unit: e.target.value })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
                 </div>
                 <div>
-                  <label className="block font-medium mb-1">ราคาทุนเริ่มต้น (บาท)</label>
+                  <label className="block font-medium mb-1">ราคาทุน{editingProdId ? ' (บาท)' : 'เริ่มต้น (บาท)'}</label>
                   <input type="number" step="0.01" min={0} value={prodForm.costBaht} onChange={(e) => setProdForm({ ...prodForm, costBaht: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
                 </div>
                 <div>
                   <label className="block font-medium mb-1">ราคาขายมาตรฐาน (บาท)</label>
                   <input type="number" step="0.01" min={0} value={prodForm.sellPriceBaht} onChange={(e) => setProdForm({ ...prodForm, sellPriceBaht: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
                 </div>
-                <div>
-                  <label className="block font-medium mb-1">จำนวนยกมาเริ่มต้น</label>
-                  <input type="number" min={0} value={prodForm.initialQty} onChange={(e) => setProdForm({ ...prodForm, initialQty: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
-                </div>
+                {!editingProdId && (
+                  <div>
+                    <label className="block font-medium mb-1">จำนวนยกมาเริ่มต้น</label>
+                    <input type="number" min={0} value={prodForm.initialQty} onChange={(e) => setProdForm({ ...prodForm, initialQty: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
+                  </div>
+                )}
                 <div>
                   <label className="block font-medium mb-1">จุดสั่งซื้อซ้ำ (Reorder Point)</label>
                   <input type="number" min={0} value={prodForm.reorderPoint} onChange={(e) => setProdForm({ ...prodForm, reorderPoint: Number(e.target.value) })} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 tabular-nums" />
@@ -584,7 +811,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
               </div>
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setProdModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white">บันทึกสินค้า</button>
+                <button type="submit" disabled={savingProd} className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white disabled:opacity-50">
+                  {savingProd ? 'กำลังบันทึก...' : editingProdId ? 'บันทึกการแก้ไข' : 'บันทึกสินค้า'}
+                </button>
               </div>
             </form>
           </div>
@@ -833,7 +1062,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
         </div>
         {can('suppliers', 'create') && (
           <button
-            onClick={() => setSupModalOpen(true)}
+            onClick={openNewSupplier}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
           >
             <Truck className="h-4 w-4" /> เพิ่มผู้จำหน่าย
@@ -846,7 +1075,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
           title="ยังไม่มีข้อมูลผู้จำหน่าย"
           description="เพิ่มรายชื่อร้านอะไหล่ ศูนย์จำหน่ายสี หรือผู้รับเหมาช่วง เพื่อใช้ในระบบสั่งซื้อ"
           actionLabel={can('suppliers', 'create') ? 'เพิ่มผู้จำหน่าย' : undefined}
-          onAction={() => setSupModalOpen(true)}
+          onAction={openNewSupplier}
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -866,6 +1095,28 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
                   ยอดสั่งซื้อสะสม: {formatTHB(s.totalPurchasedSatang || 0)}
                 </div>
               </div>
+              {(can('suppliers', 'edit') || can('suppliers', 'delete')) && (
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {can('suppliers', 'edit') && (
+                    <button
+                      type="button"
+                      onClick={() => openEditSupplier(s)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                    >
+                      <Edit3 className="h-3 w-3" /> แก้ไข
+                    </button>
+                  )}
+                  {can('suppliers', 'delete') && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSupplier(s)}
+                      className="inline-flex items-center gap-1 rounded-md border border-red-200 dark:border-red-900/50 px-2.5 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 className="h-3 w-3" /> ลบ
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -873,9 +1124,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
       {supModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <form onSubmit={handleCreateSupplier} className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
+          <form onSubmit={handleSaveSupplier} className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">เพิ่มผู้จำหน่าย</h3>
+              <h3 className="text-base font-bold">{editingSupId ? 'แก้ไขข้อมูลผู้จำหน่าย' : 'เพิ่มผู้จำหน่าย'}</h3>
               <button type="button" onClick={() => setSupModalOpen(false)} className="text-slate-500">ปิด</button>
             </div>
             <div>
@@ -906,7 +1157,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setSupModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-              <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกผู้จำหน่าย</button>
+              <button type="submit" disabled={savingSup} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white disabled:opacity-50">
+                {savingSup ? 'กำลังบันทึก...' : editingSupId ? 'บันทึกการแก้ไข' : 'บันทึกผู้จำหน่าย'}
+              </button>
             </div>
           </form>
         </div>
