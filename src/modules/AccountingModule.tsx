@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  Wallet, Plus, Printer, CheckCircle2, FileSpreadsheet, Receipt, FileX,
+  Wallet, Plus, Printer, CheckCircle2, FileSpreadsheet, Receipt, FileX, Edit3, Trash2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
+import { DEFAULT_BRANCH_ID, DEFAULT_ORG_ID } from '../lib/constants';
 import {
   calcJobProfitability,
   exportRowsToExcel,
@@ -18,6 +19,7 @@ import {
   createAuditDoc,
   generateDocumentNumber,
   makeDocId,
+  softDeleteAuditDoc,
   updateAuditDoc,
 } from '../services/firestoreService';
 import type { Customer, ExpenseRecord, Invoice, JobOrder, PaymentRecord } from '../types/garage';
@@ -27,8 +29,8 @@ import { BILLING_DOC_TYPE_LABELS } from '../components/common/ThaiBillTemplate';
 
 export const AccountingModule: React.FC = () => {
   const { userProfile, activeBranchId, organization, settings, can } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
   const calendar = settings?.dateCalendar || 'BE';
   const defaultVat = organization?.vatRate ?? settings?.vatRate ?? 7;
 
@@ -43,6 +45,7 @@ export const AccountingModule: React.FC = () => {
 
   // Invoice Modal
   const [invModalOpen, setInvModalOpen] = useState(false);
+  const [savingInv, setSavingInv] = useState(false);
   const [invForm, setInvForm] = useState({
     docType: 'tax_invoice' as Invoice['docType'],
     jobId: '',
@@ -54,6 +57,7 @@ export const AccountingModule: React.FC = () => {
 
   // Payment Modal (Always requires explicit staff verification before clearing balance)
   const [payModalOpen, setPayModalOpen] = useState(false);
+  const [savingPay, setSavingPay] = useState(false);
   const [payForm, setPayForm] = useState({
     invoiceId: '',
     payerType: 'customer' as PaymentRecord['payerType'],
@@ -65,6 +69,8 @@ export const AccountingModule: React.FC = () => {
 
   // Expense Modal
   const [expModalOpen, setExpModalOpen] = useState(false);
+  const [editingExpId, setEditingExpId] = useState<string | null>(null);
+  const [savingExp, setSavingExp] = useState(false);
   const [expForm, setExpForm] = useState({
     category: 'ค่าอะไหล่/วัสดุสิ้นเปลือง',
     payee: '',
@@ -90,65 +96,93 @@ export const AccountingModule: React.FC = () => {
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingInv) return;
     const job = jobsState.data.find((j) => j.id === invForm.jobId);
     const cust = customersState.data.find((c) => c.id === (job?.customerId || invForm.customerId));
     if (!cust) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกลูกค้าหรือใบสั่งซ่อม' });
       return;
     }
-    const subtotalSatang = toSatang(invForm.subtotalBaht);
-    const vatSatang = Math.round((subtotalSatang * Number(invForm.vatRate || 0)) / 100);
-    const grandTotalSatang = subtotalSatang + vatSatang;
-
-    const prefixMap: Record<Invoice['docType'], string> = {
-      cash_bill: 'CB',
-      receipt: 'REC',
-      tax_invoice: 'TAX',
-      receipt_tax_invoice: 'RTV',
-      invoice: 'INV',
-      billing_note: 'BN',
-      deposit: 'DEP',
-      credit_note: 'CN',
-    };
-
-    const invId = makeDocId('inv');
-    const invoiceNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, prefixMap[invForm.docType]);
-    await createAuditDoc(
-      'invoices',
-      invId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        invoiceNumber,
-        docType: invForm.docType,
-        jobId: job?.id,
-        jobNumber: job?.jobNumber,
-        customerId: cust.id,
-        customerName: cust.fullName,
-        vehicleId: job?.vehicleId,
-        plateNumber: job?.plateNumber,
-        subtotalSatang,
-        vatRate: Number(invForm.vatRate || 0),
-        vatSatang,
-        grandTotalSatang,
-        paidSatang: 0,
-        balanceDueSatang: grandTotalSatang,
-        dueDate: invForm.dueDate,
-        paymentStatus: 'unpaid',
-      },
-      'posted',
-    );
-
     if (job) {
-      await updateAuditDoc('job_orders', job.id, userProfile.id, {
-        actualRevenueSatang: subtotalSatang,
-      });
+      const existingInv = invoicesState.data.find(
+        (i) => i.jobId === job.id && i.docType === invForm.docType && i.paymentStatus !== 'voided',
+      );
+      if (existingInv) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบเอกสารประเภทเดียวกันสำหรับใบงานนี้แล้ว',
+          text: `ใบงาน ${job.jobNumber} มีเอกสารเลขที่ ${existingInv.invoiceNumber} อยู่แล้ว ต้องการออกเพิ่มอีกฉบับหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'ออกเอกสารเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
     }
 
-    setInvModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'ออกเอกสารบัญชีสำเร็จ', text: `เลขที่ ${invoiceNumber}` });
+    setSavingInv(true);
+    try {
+      const subtotalSatang = toSatang(invForm.subtotalBaht);
+      const vatSatang = Math.round((subtotalSatang * Number(invForm.vatRate || 0)) / 100);
+      const grandTotalSatang = subtotalSatang + vatSatang;
+
+      const prefixMap: Record<Invoice['docType'], string> = {
+        cash_bill: 'CB',
+        receipt: 'REC',
+        tax_invoice: 'TAX',
+        receipt_tax_invoice: 'RTV',
+        invoice: 'INV',
+        billing_note: 'BN',
+        deposit: 'DEP',
+        credit_note: 'CN',
+      };
+
+      const invId = makeDocId('inv');
+      const invoiceNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, prefixMap[invForm.docType]);
+      await createAuditDoc(
+        'invoices',
+        invId,
+        orgId,
+        branchId,
+        userProfile.id,
+        {
+          invoiceNumber,
+          docType: invForm.docType,
+          jobId: job?.id,
+          jobNumber: job?.jobNumber,
+          customerId: cust.id,
+          customerName: cust.fullName,
+          vehicleId: job?.vehicleId,
+          plateNumber: job?.plateNumber,
+          subtotalSatang,
+          vatRate: Number(invForm.vatRate || 0),
+          vatSatang,
+          grandTotalSatang,
+          paidSatang: 0,
+          balanceDueSatang: grandTotalSatang,
+          dueDate: invForm.dueDate,
+          paymentStatus: 'unpaid',
+        },
+        'posted',
+      );
+
+      if (job) {
+        await updateAuditDoc('job_orders', job.id, userProfile.id, {
+          actualRevenueSatang: subtotalSatang,
+        });
+      }
+
+      setInvModalOpen(false);
+      await Swal.fire({ icon: 'success', title: 'ออกเอกสารบัญชีสำเร็จ', text: `เลขที่ ${invoiceNumber}` });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ออกเอกสารบัญชีไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingInv(false);
+    }
   };
 
   const applyVerifiedPaymentToInvoice = async (invoice: Invoice, amountSatang: number) => {
@@ -166,7 +200,7 @@ export const AccountingModule: React.FC = () => {
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingPay) return;
     const inv = invoicesState.data.find((i) => i.id === payForm.invoiceId);
     if (!inv) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกใบแจ้งหนี้' });
@@ -175,56 +209,75 @@ export const AccountingModule: React.FC = () => {
     const amountSatang = toSatang(payForm.amountBaht);
     if (amountSatang <= 0) return;
 
-    const payId = makeDocId('pay');
-    const receiptNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'REC');
-    const verified = Boolean(payForm.verifyImmediately && can('accounting', 'approve'));
+    setSavingPay(true);
+    try {
+      const payId = makeDocId('pay');
+      const receiptNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'REC');
+      const verified = Boolean(payForm.verifyImmediately && can('accounting', 'approve'));
 
-    await createAuditDoc(
-      'payments',
-      payId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        receiptNumber,
-        invoiceId: inv.id,
-        invoiceNumber: inv.invoiceNumber,
-        jobId: inv.jobId,
-        payerType: payForm.payerType,
-        payerName: payForm.payerType === 'insurance' ? `บริษัทประกัน (${inv.customerName})` : inv.customerName,
-        method: payForm.method,
-        amountSatang,
-        paidAt: new Date().toISOString(),
-        slipUrl: payForm.slipUrl,
-        verifiedByStaff: verified,
-        verifiedByName: verified ? userProfile.displayName : undefined,
-      },
-      verified ? 'posted' : 'pending_verify',
-    );
+      await createAuditDoc(
+        'payments',
+        payId,
+        orgId,
+        branchId,
+        userProfile.id,
+        {
+          receiptNumber,
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          jobId: inv.jobId,
+          payerType: payForm.payerType,
+          payerName: payForm.payerType === 'insurance' ? `บริษัทประกัน (${inv.customerName})` : inv.customerName,
+          method: payForm.method,
+          amountSatang,
+          paidAt: new Date().toISOString(),
+          slipUrl: payForm.slipUrl,
+          verifiedByStaff: verified,
+          verifiedByName: verified ? userProfile.displayName : undefined,
+        },
+        verified ? 'posted' : 'pending_verify',
+      );
 
-    if (verified) {
-      await applyVerifiedPaymentToInvoice(inv, amountSatang);
+      if (verified) {
+        await applyVerifiedPaymentToInvoice(inv, amountSatang);
+      }
+
+      setPayModalOpen(false);
+      await Swal.fire({
+        icon: 'success',
+        title: verified ? 'รับชำระเงินและออกใบเสร็จสำเร็จ' : 'บันทึกสลิปแล้ว (รอเจ้าหน้าที่ตรวจสอบยอด)',
+        text: `เลขที่ใบเสร็จ ${receiptNumber}`,
+      });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกรับชำระไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingPay(false);
     }
-
-    setPayModalOpen(false);
-    await Swal.fire({
-      icon: 'success',
-      title: verified ? 'รับชำระเงินและออกใบเสร็จสำเร็จ' : 'บันทึกสลิปแล้ว (รอเจ้าหน้าที่ตรวจสอบยอด)',
-      text: `เลขที่ใบเสร็จ ${receiptNumber}`,
-    });
   };
 
   const handleVerifyPendingPayment = async (p: PaymentRecord) => {
     if (!userProfile) return;
     const inv = invoicesState.data.find((i) => i.id === p.invoiceId);
     if (!inv) return;
-    await updateAuditDoc('payments', p.id, userProfile.id, {
-      verifiedByStaff: true,
-      verifiedByName: userProfile.displayName,
-      status: 'posted',
-    });
-    await applyVerifiedPaymentToInvoice(inv, p.amountSatang);
-    await Swal.fire({ icon: 'success', title: 'ยืนยันยอดรับชำระเรียบร้อยแล้ว' });
+    try {
+      await updateAuditDoc('payments', p.id, userProfile.id, {
+        verifiedByStaff: true,
+        verifiedByName: userProfile.displayName,
+        status: 'posted',
+      });
+      await applyVerifiedPaymentToInvoice(inv, p.amountSatang);
+      await Swal.fire({ icon: 'success', title: 'ยืนยันยอดรับชำระเรียบร้อยแล้ว' });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ยืนยันยอดไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const handleIssueCreditNote = async (inv: Invoice) => {
@@ -239,54 +292,182 @@ export const AccountingModule: React.FC = () => {
     });
     if (!confirm.isConfirmed) return;
 
-    const cnNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'CN');
-    await createAuditDoc(
-      'credit_notes',
-      makeDocId('cn'),
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        creditNoteNumber: cnNumber,
-        referenceInvoiceId: inv.id,
-        referenceInvoiceNumber: inv.invoiceNumber,
-        customerId: inv.customerId,
-        customerName: inv.customerName,
-        amountSatang: inv.grandTotalSatang,
-      },
-      'posted',
-    );
-    await updateAuditDoc('invoices', inv.id, userProfile.id, {
-      paymentStatus: 'voided',
-      balanceDueSatang: 0,
-      status: 'voided',
-    });
-    await Swal.fire({ icon: 'success', title: 'ออกใบลดหนี้สำเร็จ', text: `เลขที่ ${cnNumber}` });
+    try {
+      const cnNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'CN');
+      await createAuditDoc(
+        'credit_notes',
+        makeDocId('cn'),
+        orgId,
+        branchId,
+        userProfile.id,
+        {
+          creditNoteNumber: cnNumber,
+          referenceInvoiceId: inv.id,
+          referenceInvoiceNumber: inv.invoiceNumber,
+          customerId: inv.customerId,
+          customerName: inv.customerName,
+          amountSatang: inv.grandTotalSatang,
+        },
+        'posted',
+      );
+      await updateAuditDoc('invoices', inv.id, userProfile.id, {
+        paymentStatus: 'voided',
+        balanceDueSatang: 0,
+        status: 'voided',
+      });
+      await Swal.fire({ icon: 'success', title: 'ออกใบลดหนี้สำเร็จ', text: `เลขที่ ${cnNumber}` });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ออกใบลดหนี้ไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
-  const handleCreateExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDeleteInvoice = async (inv: Invoice) => {
     if (!userProfile) return;
-    const voucherNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'EXP');
-    await createAuditDoc(
-      'expenses',
-      makeDocId('exp'),
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        voucherNumber,
-        category: expForm.category,
-        payee: expForm.payee,
-        amountSatang: toSatang(expForm.amountBaht),
-        expenseDate: expForm.expenseDate,
-        jobId: expForm.jobId || undefined,
-        description: expForm.description,
-      },
-      'posted',
-    );
-    setExpModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'บันทึกค่าใช้จ่ายสำเร็จ', text: `เลขที่ ${voucherNumber}` });
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบเอกสาร ${inv.invoiceNumber}?`,
+      text: `${inv.customerName} · ยอด ${formatTHB(inv.grandTotalSatang)}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบเอกสาร',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('invoices', inv.id, orgId, branchId, userProfile.id, `ลบเอกสารบัญชี ${inv.invoiceNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบเอกสารเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบเอกสารไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
+  };
+
+  const openNewExpense = () => {
+    setEditingExpId(null);
+    setExpForm({
+      category: 'ค่าอะไหล่/วัสดุสิ้นเปลือง',
+      payee: '',
+      amountBaht: 0,
+      expenseDate: todayBangkokISO(),
+      jobId: '',
+      description: '',
+    });
+    setExpModalOpen(true);
+  };
+
+  const openEditExpense = (ex: ExpenseRecord) => {
+    setEditingExpId(ex.id);
+    setExpForm({
+      category: ex.category,
+      payee: ex.payee,
+      amountBaht: fromSatang(ex.amountSatang || 0),
+      expenseDate: ex.expenseDate || todayBangkokISO(),
+      jobId: ex.jobId || '',
+      description: ex.description || '',
+    });
+    setExpModalOpen(true);
+  };
+
+  const handleSaveExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userProfile || savingExp) return;
+    if (!editingExpId) {
+      const amtSatang = toSatang(expForm.amountBaht);
+      const dupExp = expensesState.data.find(
+        (ex) =>
+          ex.expenseDate === expForm.expenseDate &&
+          ex.payee.trim() === expForm.payee.trim() &&
+          ex.amountSatang === amtSatang,
+      );
+      if (dupExp) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบรายการค่าใช้จ่ายที่เหมือนกันในวันเดียวกัน',
+          text: `${dupExp.voucherNumber} · ${dupExp.payee} (${formatTHB(dupExp.amountSatang)}) ต้องการบันทึกเพิ่มใช่หรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'บันทึกเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
+    setSavingExp(true);
+    try {
+      if (editingExpId) {
+        await updateAuditDoc('expenses', editingExpId, userProfile.id, {
+          category: expForm.category,
+          payee: expForm.payee,
+          amountSatang: toSatang(expForm.amountBaht),
+          expenseDate: expForm.expenseDate,
+          jobId: expForm.jobId || undefined,
+          description: expForm.description,
+        });
+        setExpModalOpen(false);
+        setEditingExpId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขค่าใช้จ่ายสำเร็จ', timer: 1300, showConfirmButton: false });
+      } else {
+        const voucherNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'EXP');
+        await createAuditDoc(
+          'expenses',
+          makeDocId('exp'),
+          orgId,
+          branchId,
+          userProfile.id,
+          {
+            voucherNumber,
+            category: expForm.category,
+            payee: expForm.payee,
+            amountSatang: toSatang(expForm.amountBaht),
+            expenseDate: expForm.expenseDate,
+            jobId: expForm.jobId || undefined,
+            description: expForm.description,
+          },
+          'posted',
+        );
+        setExpModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'บันทึกค่าใช้จ่ายสำเร็จ', text: `เลขที่ ${voucherNumber}` });
+      }
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกค่าใช้จ่ายไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingExp(false);
+    }
+  };
+
+  const handleDeleteExpense = async (ex: ExpenseRecord) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบใบสำคัญจ่าย ${ex.voucherNumber}?`,
+      text: `${ex.payee} · ${formatTHB(ex.amountSatang)}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบรายการ',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('expenses', ex.id, orgId, branchId, userProfile.id, `ลบค่าใช้จ่าย ${ex.voucherNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบค่าใช้จ่ายเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบค่าใช้จ่ายไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   if (invoicesState.loading || paymentsState.loading || expensesState.loading) {
@@ -329,7 +510,7 @@ export const AccountingModule: React.FC = () => {
           {can('accounting', 'create') && (
             <>
               <button
-                onClick={() => setExpModalOpen(true)}
+                onClick={openNewExpense}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium"
               >
                 + บันทึกค่าใช้จ่าย
@@ -485,9 +666,18 @@ export const AccountingModule: React.FC = () => {
                       {inv.paymentStatus !== 'voided' && can('accounting', 'approve') && (
                         <button
                           onClick={() => void handleIssueCreditNote(inv)}
-                          className="inline-flex items-center gap-1 rounded border border-red-200 text-[#EF4444] px-2 py-1 text-[11px]"
+                          className="inline-flex items-center gap-1 rounded border border-amber-200 text-amber-600 px-2 py-1 text-[11px]"
                         >
                           <FileX className="h-3 w-3" /> ใบลดหนี้
+                        </button>
+                      )}
+                      {can('accounting', 'delete') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteInvoice(inv)}
+                          className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 text-[#EF4444] px-2 py-1 text-[11px] hover:bg-red-50 dark:hover:bg-red-950/30"
+                        >
+                          <Trash2 className="h-3 w-3" /> ลบ
                         </button>
                       )}
                     </td>
@@ -553,7 +743,7 @@ export const AccountingModule: React.FC = () => {
             title="ยังไม่มีรายการค่าใช้จ่าย"
             description="บันทึกค่าใช้จ่ายดำเนินงาน ค่าน้ำ ค่าไฟ ค่าแรงภายนอก หรือค่าซ่อมแซมเครื่องมือ"
             actionLabel={can('accounting', 'create') ? 'บันทึกค่าใช้จ่าย' : undefined}
-            onAction={() => setExpModalOpen(true)}
+            onAction={openNewExpense}
           />
         ) : (
           <div className="overflow-x-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -565,6 +755,7 @@ export const AccountingModule: React.FC = () => {
                   <th className="py-3 px-4 text-left font-semibold">หมวดหมู่</th>
                   <th className="py-3 px-4 text-left font-semibold">ผู้รับเงิน / รายละเอียด</th>
                   <th className="py-3 px-4 text-right font-semibold">จำนวนเงิน</th>
+                  <th className="py-3 px-4 text-right font-semibold">จัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -575,6 +766,28 @@ export const AccountingModule: React.FC = () => {
                     <td className="py-3 px-4">{ex.category}</td>
                     <td className="py-3 px-4">{ex.payee} · <span className="text-slate-500">{ex.description}</span></td>
                     <td className="py-3 px-4 text-right tabular-nums font-bold text-[#EF4444]">{formatTHB(ex.amountSatang)}</td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {can('accounting', 'edit') && (
+                          <button
+                            type="button"
+                            onClick={() => openEditExpense(ex)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                          >
+                            <Edit3 className="h-3 w-3" /> แก้ไข
+                          </button>
+                        )}
+                        {can('accounting', 'delete') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteExpense(ex)}
+                            className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                          >
+                            <Trash2 className="h-3 w-3" /> ลบ
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -694,7 +907,9 @@ export const AccountingModule: React.FC = () => {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setInvModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-              <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกเอกสาร</button>
+              <button type="submit" disabled={savingInv} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white disabled:opacity-50">
+                {savingInv ? 'กำลังบันทึก...' : 'บันทึกเอกสาร'}
+              </button>
             </div>
           </form>
         </div>
@@ -761,7 +976,9 @@ export const AccountingModule: React.FC = () => {
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setPayModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-              <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกการรับชำระ</button>
+              <button type="submit" disabled={savingPay} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white disabled:opacity-50">
+                {savingPay ? 'กำลังบันทึก...' : 'บันทึกการรับชำระ'}
+              </button>
             </div>
           </form>
         </div>
@@ -770,9 +987,9 @@ export const AccountingModule: React.FC = () => {
       {/* Expense Modal */}
       {expModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <form onSubmit={handleCreateExpense} className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
+          <form onSubmit={handleSaveExpense} className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">บันทึกค่าใช้จ่าย / ใบสำคัญจ่าย</h3>
+              <h3 className="text-base font-bold">{editingExpId ? 'แก้ไขค่าใช้จ่าย / ใบสำคัญจ่าย' : 'บันทึกค่าใช้จ่าย / ใบสำคัญจ่าย'}</h3>
               <button type="button" onClick={() => setExpModalOpen(false)} className="text-slate-500">ปิด</button>
             </div>
             <div>
@@ -799,7 +1016,9 @@ export const AccountingModule: React.FC = () => {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setExpModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-              <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกค่าใช้จ่าย</button>
+              <button type="submit" disabled={savingExp} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white disabled:opacity-50">
+                {savingExp ? 'กำลังบันทึก...' : editingExpId ? 'บันทึกการแก้ไข' : 'บันทึกค่าใช้จ่าย'}
+              </button>
             </div>
           </form>
         </div>

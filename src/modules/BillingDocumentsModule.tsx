@@ -275,7 +275,7 @@ export const BillingDocumentsModule: React.FC = () => {
   };
 
   const handleSaveDocument = async (openPrintAfter = false) => {
-    if (!userProfile) return;
+    if (!userProfile || saving) return;
     if (!computedBill.customerName) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาระบุชื่อลูกค้า / นามผู้รับบิล' });
       return;
@@ -283,6 +283,26 @@ export const BillingDocumentsModule: React.FC = () => {
     if (computedBill.items.length === 0) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเพิ่มรายการอย่างน้อย 1 รายการ' });
       return;
+    }
+    if (!editingInvoiceId) {
+      const dupInv = invoicesState.data.find(
+        (i) =>
+          i.paymentStatus !== 'voided' &&
+          i.docType === docType &&
+          (i.bookNumber || DEFAULT_NATCHAROENYONT_ISSUER.bookNumber).trim() === computedBill.bookNumber &&
+          i.invoiceNumber.trim().toLowerCase() === computedBill.invoiceNumber.toLowerCase(),
+      );
+      if (dupInv) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบเลขที่เอกสารซ้ำในระบบ',
+          text: `${BILLING_DOC_TYPE_LABELS[docType]} เล่มที่ ${computedBill.bookNumber} เลขที่ ${computedBill.invoiceNumber} (${dupInv.customerName}) ถูกบันทึกไว้แล้ว ต้องการบันทึกซ้ำหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'บันทึกเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
     }
     setSaving(true);
     try {

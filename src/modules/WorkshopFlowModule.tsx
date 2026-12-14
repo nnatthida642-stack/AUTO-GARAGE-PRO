@@ -1,14 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
 import {
-  Plus, QrCode, Printer, Play, Pause, CheckCircle2, AlertTriangle, Paintbrush, Share2, Send,
+  Plus, QrCode, Printer, Play, Pause, CheckCircle2, AlertTriangle, Paintbrush, Share2, Send, Edit3, Trash2,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
-import { WORKFLOW_STEPS } from '../lib/constants';
+import { DEFAULT_BRANCH_ID, DEFAULT_ORG_ID, WORKFLOW_STEPS } from '../lib/constants';
 import {
   calcJobProfitability,
   formatTHB,
+  fromSatang,
   getWorkflowLabel,
   normalizeThaiSearch,
   toSatang,
@@ -19,6 +20,7 @@ import {
   createOrRefreshPortalToken,
   generateDocumentNumber,
   makeDocId,
+  softDeleteAuditDoc,
   transitionJobWorkflow,
   updateAuditDoc,
 } from '../services/firestoreService';
@@ -42,8 +44,8 @@ type WorkshopMode = 'job_orders' | 'workflow' | 'body_work' | 'paint_work' | 'te
 
 export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) => {
   const { userProfile, activeBranchId, can } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
 
   const jobsState = useFirestoreCollection<JobOrder>('job_orders', { realtime: true });
   const tasksState = useFirestoreCollection<JobTask>('job_tasks', { realtime: true });
@@ -55,6 +57,8 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
   const paintBoothsState = useFirestoreCollection<PaintBooth>('paint_booths', { realtime: true });
 
   const [jobModalOpen, setJobModalOpen] = useState(false);
+  const [editingJobId, setEditingJobId] = useState<string | null>(null);
+  const [savingJob, setSavingJob] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [a4Doc, setA4Doc] = useState<A4DocumentPayload | null>(null);
   const [selectedJobQr, setSelectedJobQr] = useState<JobOrder | null>(null);
@@ -74,6 +78,8 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
 
   // Task assignment modal
   const [taskModalJob, setTaskModalJob] = useState<JobOrder | null>(null);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [savingTask, setSavingTask] = useState(false);
   const [taskTitle, setTaskTitle] = useState('');
   const [taskAssigneeId, setTaskAssigneeId] = useState('');
   const [taskDept, setTaskDept] = useState<JobTask['department']>('body_tech');
@@ -81,6 +87,8 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
 
   // Paint formula / usage modals
   const [formulaModalOpen, setFormulaModalOpen] = useState(false);
+  const [editingFormulaId, setEditingFormulaId] = useState<string | null>(null);
+  const [savingFormula, setSavingFormula] = useState(false);
   const [formulaForm, setFormulaForm] = useState({
     brand: '', model: '', paintCode: '', colorName: '', paintBrand: 'Nippon / Standox',
     paintType: 'metallic' as PaintFormula['paintType'],
@@ -88,78 +96,229 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
     costPerLiterBaht: 1800,
   });
   const [usageModalOpen, setUsageModalOpen] = useState(false);
+  const [savingUsage, setSavingUsage] = useState(false);
   const [usageForm, setUsageForm] = useState({
     jobId: '', paintCode: '', colorName: '', panelsPainted: '',
     primerMl: 200, baseMl: 400, clearMl: 350, thinnerMl: 150, hardenerMl: 120,
     materialCostBaht: 1200, boothId: 'booth_01', shadeCheckResult: 'pass' as PaintUsage['shadeCheckResult'],
   });
 
-  const handleCreateJob = async (e: React.FormEvent) => {
+  const openNewJobModal = () => {
+    setEditingJobId(null);
+    setJobForm({
+      vehicleId: vehiclesState.data[0]?.id || '',
+      repairType: 'body_paint',
+      urgency: 'normal',
+      dueDate: todayBangkokISO(),
+      leadTechnicianId: '',
+      standardHours: 8,
+      estimatedRevenueBaht: 12000,
+      estimatedCostBaht: 6000,
+      repairSummary: '',
+    });
+    setJobModalOpen(true);
+  };
+
+  const openEditJobModal = (job: JobOrder) => {
+    setEditingJobId(job.id);
+    setJobForm({
+      vehicleId: job.vehicleId,
+      repairType: job.repairType,
+      urgency: job.urgency,
+      dueDate: job.dueDate || todayBangkokISO(),
+      leadTechnicianId: job.leadTechnicianId || '',
+      standardHours: job.standardHours || 8,
+      estimatedRevenueBaht: fromSatang(job.actualRevenueSatang || job.estimatedRevenueSatang || 0),
+      estimatedCostBaht: fromSatang(job.estimatedCostSatang || 0),
+      repairSummary: job.repairSummary || '',
+    });
+    setJobModalOpen(true);
+  };
+
+  const handleSaveJob = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingJob) return;
     const veh = vehiclesState.data.find((v) => v.id === jobForm.vehicleId);
     if (!veh) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกรถยนต์' });
       return;
     }
-    const tech = employeesState.data.find((emp) => emp.id === jobForm.leadTechnicianId);
-    const jobId = makeDocId('job');
-    const jobNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'JOB');
-    await createAuditDoc('job_orders', jobId, orgId, branchId, userProfile.id, {
-      jobNumber,
-      customerId: veh.customerId,
-      customerName: veh.customerName,
-      vehicleId: veh.id,
-      plateNumber: veh.plateNumber,
-      vehicleSummary: `${veh.brand} ${veh.model}`,
-      repairType: jobForm.repairType,
-      urgency: jobForm.urgency,
-      workflowStep: 'checkin',
-      completedSteps: ['checkin'],
-      progressPercent: 10,
-      startDate: todayBangkokISO(),
-      dueDate: jobForm.dueDate,
-      leadTechnicianId: tech?.id || '',
-      leadTechnicianName: tech?.fullName || '',
-      standardHours: jobForm.standardHours,
-      actualHours: 0,
-      estimatedRevenueSatang: toSatang(jobForm.estimatedRevenueBaht),
-      actualRevenueSatang: toSatang(jobForm.estimatedRevenueBaht),
-      estimatedCostSatang: toSatang(jobForm.estimatedCostBaht),
-      partsCostSatang: 0,
-      paintCostSatang: 0,
-      laborCostSatang: 0,
-      subcontractCostSatang: 0,
-      reworkCostSatang: 0,
-      qcPassed: false,
-      repairSummary: jobForm.repairSummary,
-      searchNormalized: normalizeThaiSearch(jobNumber, veh.plateNumber, veh.customerName, tech?.fullName),
-    });
-    setJobModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'สร้างใบสั่งซ่อมสำเร็จ', text: jobNumber, timer: 1500, showConfirmButton: false });
+
+    if (!editingJobId) {
+      const normalizedPlate = normalizeThaiSearch(veh.plateNumber);
+      const duplicateJob = jobsState.data.find(
+        (j) =>
+          j.status !== 'closed' &&
+          j.workflowStep !== 'delivered' &&
+          j.workflowStep !== 'closed' &&
+          (j.vehicleId === veh.id || normalizeThaiSearch(j.plateNumber) === normalizedPlate),
+      );
+      if (duplicateJob) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบใบสั่งซ่อมที่เปิดค้างอยู่แล้ว',
+          text: `รถทะเบียน ${veh.plateNumber} มีใบงาน ${duplicateJob.jobNumber} (${getWorkflowLabel(duplicateJob.workflowStep)}) อยู่ในระบบแล้ว ต้องการสร้างใบงานซ้ำเพิ่มหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonColor: '#2563EB',
+          confirmButtonText: 'ยืนยันเปิดใบงานเพิ่ม',
+          cancelButtonText: 'ยกเลิก (ป้องกันซ้ำ)',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
+    setSavingJob(true);
+    try {
+      const tech = employeesState.data.find((emp) => emp.id === jobForm.leadTechnicianId);
+      if (editingJobId) {
+        const existing = jobsState.data.find((j) => j.id === editingJobId);
+        await updateAuditDoc('job_orders', editingJobId, userProfile.id, {
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          vehicleSummary: `${veh.brand} ${veh.model}`,
+          repairType: jobForm.repairType,
+          urgency: jobForm.urgency,
+          dueDate: jobForm.dueDate,
+          leadTechnicianId: tech?.id || '',
+          leadTechnicianName: tech?.fullName || '',
+          standardHours: Number(jobForm.standardHours || 8),
+          estimatedRevenueSatang: toSatang(jobForm.estimatedRevenueBaht),
+          actualRevenueSatang: toSatang(jobForm.estimatedRevenueBaht),
+          estimatedCostSatang: toSatang(jobForm.estimatedCostBaht),
+          repairSummary: jobForm.repairSummary,
+          searchNormalized: normalizeThaiSearch(existing?.jobNumber || '', veh.plateNumber, veh.customerName, tech?.fullName),
+        });
+        setJobModalOpen(false);
+        setEditingJobId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขใบสั่งซ่อมสำเร็จ', timer: 1400, showConfirmButton: false });
+      } else {
+        const jobId = makeDocId('job');
+        const jobNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'JOB');
+        await createAuditDoc('job_orders', jobId, orgId, branchId, userProfile.id, {
+          jobNumber,
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          vehicleSummary: `${veh.brand} ${veh.model}`,
+          repairType: jobForm.repairType,
+          urgency: jobForm.urgency,
+          workflowStep: 'checkin',
+          completedSteps: ['checkin'],
+          progressPercent: 10,
+          startDate: todayBangkokISO(),
+          dueDate: jobForm.dueDate,
+          leadTechnicianId: tech?.id || '',
+          leadTechnicianName: tech?.fullName || '',
+          standardHours: Number(jobForm.standardHours || 8),
+          actualHours: 0,
+          estimatedRevenueSatang: toSatang(jobForm.estimatedRevenueBaht),
+          actualRevenueSatang: toSatang(jobForm.estimatedRevenueBaht),
+          estimatedCostSatang: toSatang(jobForm.estimatedCostBaht),
+          partsCostSatang: 0,
+          paintCostSatang: 0,
+          laborCostSatang: 0,
+          subcontractCostSatang: 0,
+          reworkCostSatang: 0,
+          qcPassed: false,
+          repairSummary: jobForm.repairSummary,
+          searchNormalized: normalizeThaiSearch(jobNumber, veh.plateNumber, veh.customerName, tech?.fullName),
+        });
+        setJobModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'สร้างใบสั่งซ่อมสำเร็จ', text: jobNumber, timer: 1500, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'บันทึกใบสั่งซ่อมไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    } finally {
+      setSavingJob(false);
+    }
   };
 
-  const handleCreateTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!userProfile || !taskModalJob) return;
-    const emp = employeesState.data.find((em) => em.id === taskAssigneeId);
-    await createAuditDoc('job_tasks', makeDocId('tsk'), orgId, branchId, userProfile.id, {
-      jobId: taskModalJob.id,
-      jobNumber: taskModalJob.jobNumber,
-      plateNumber: taskModalJob.plateNumber,
-      title: taskTitle,
-      department: taskDept,
-      assigneeId: emp?.userId || emp?.id || userProfile.id,
-      assigneeName: emp?.fullName || userProfile.displayName,
-      taskState: 'assigned',
-      standardMinutes: taskMinutes,
-      actualMinutes: 0,
-      hourlyRateSatang: emp?.hourlyRateSatang || toSatang(250),
-      commissionSatang: 0,
+  const handleDeleteJob = async (job: JobOrder) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบใบสั่งซ่อม ${job.jobNumber}?`,
+      text: `${job.plateNumber} · ${job.customerName} (ระบบจะเก็บประวัติการลบใน Audit Log)`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบใบสั่งซ่อม',
+      cancelButtonText: 'ยกเลิก',
     });
-    setTaskModalJob(null);
-    setTaskTitle('');
-    await Swal.fire({ icon: 'success', title: 'มอบหมายงานให้ช่างแล้ว', timer: 1300, showConfirmButton: false });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('job_orders', job.id, orgId, branchId, userProfile.id, `ลบใบสั่งซ่อม ${job.jobNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบใบสั่งซ่อมเรียบร้อย', timer: 1300, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'ลบใบสั่งซ่อมไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
+  };
+
+  const handleSaveTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userProfile || !taskModalJob || savingTask) return;
+    setSavingTask(true);
+    try {
+      const emp = employeesState.data.find((em) => em.id === taskAssigneeId);
+      if (editingTaskId) {
+        await updateAuditDoc('job_tasks', editingTaskId, userProfile.id, {
+          title: taskTitle,
+          department: taskDept,
+          assigneeId: emp?.userId || emp?.id || userProfile.id,
+          assigneeName: emp?.fullName || userProfile.displayName,
+          standardMinutes: Number(taskMinutes || 60),
+          hourlyRateSatang: emp?.hourlyRateSatang || toSatang(250),
+        });
+        setTaskModalJob(null);
+        setEditingTaskId(null);
+        setTaskTitle('');
+        await Swal.fire({ icon: 'success', title: 'แก้ไขงานช่างเรียบร้อย', timer: 1300, showConfirmButton: false });
+      } else {
+        await createAuditDoc('job_tasks', makeDocId('tsk'), orgId, branchId, userProfile.id, {
+          jobId: taskModalJob.id,
+          jobNumber: taskModalJob.jobNumber,
+          plateNumber: taskModalJob.plateNumber,
+          title: taskTitle,
+          department: taskDept,
+          assigneeId: emp?.userId || emp?.id || userProfile.id,
+          assigneeName: emp?.fullName || userProfile.displayName,
+          taskState: 'assigned',
+          standardMinutes: Number(taskMinutes || 60),
+          actualMinutes: 0,
+          hourlyRateSatang: emp?.hourlyRateSatang || toSatang(250),
+          commissionSatang: 0,
+        });
+        setTaskModalJob(null);
+        setTaskTitle('');
+        await Swal.fire({ icon: 'success', title: 'มอบหมายงานให้ช่างแล้ว', timer: 1300, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'บันทึกงานช่างไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    } finally {
+      setSavingTask(false);
+    }
+  };
+
+  const handleDeleteTask = async (t: JobTask) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบงาน "${t.title}"?`,
+      text: `${t.jobNumber} · ${t.plateNumber}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบงาน',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('job_tasks', t.id, orgId, branchId, userProfile.id, `ลบงานช่าง ${t.title}`);
+      await Swal.fire({ icon: 'success', title: 'ลบงานช่างเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'ลบงานไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
   };
 
   const handleStepChange = async (job: JobOrder, nextStep: WorkflowStepKey) => {
@@ -254,48 +413,156 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
     }
   };
 
+  const openNewPaintFormula = () => {
+    setEditingFormulaId(null);
+    setFormulaForm({
+      brand: '', model: '', paintCode: '', colorName: '', paintBrand: 'Nippon / Standox',
+      paintType: 'metallic', primerMix: '4:1', baseMix: '1:1', clearCoatMix: '2:1',
+      thinnerRatio: '15%', hardenerRatio: '50%', costPerLiterBaht: 1800,
+    });
+    setFormulaModalOpen(true);
+  };
+
+  const openEditPaintFormula = (f: PaintFormula) => {
+    setEditingFormulaId(f.id);
+    setFormulaForm({
+      brand: f.brand,
+      model: f.model || '',
+      paintCode: f.paintCode,
+      colorName: f.colorName,
+      paintBrand: f.paintBrand || 'Nippon / Standox',
+      paintType: f.paintType || 'metallic',
+      primerMix: f.primerMix || '4:1',
+      baseMix: f.baseMix || '1:1',
+      clearCoatMix: f.clearCoatMix || '2:1',
+      thinnerRatio: f.thinnerRatio || '15%',
+      hardenerRatio: f.hardenerRatio || '50%',
+      costPerLiterBaht: fromSatang(f.costPerLiterSatang || 0),
+    });
+    setFormulaModalOpen(true);
+  };
+
   const handleSavePaintFormula = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userProfile || savingFormula) return;
+    if (!editingFormulaId) {
+      const dup = paintFormulasState.data.find(
+        (f) =>
+          normalizeThaiSearch(f.paintCode) === normalizeThaiSearch(formulaForm.paintCode) &&
+          normalizeThaiSearch(f.brand) === normalizeThaiSearch(formulaForm.brand),
+      );
+      if (dup) {
+        await Swal.fire({
+          icon: 'warning',
+          title: 'พบสูตรสีซ้ำในระบบ',
+          text: `รหัสสี ${dup.paintCode} (${dup.brand}) มีอยู่ในคลังสูตรผสมสีแล้ว`,
+        });
+        return;
+      }
+    }
+    setSavingFormula(true);
+    try {
+      if (editingFormulaId) {
+        await updateAuditDoc('paint_formulas', editingFormulaId, userProfile.id, {
+          ...formulaForm,
+          costPerLiterSatang: toSatang(formulaForm.costPerLiterBaht),
+        });
+        setFormulaModalOpen(false);
+        setEditingFormulaId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขสูตรผสมสีแล้ว', timer: 1300, showConfirmButton: false });
+      } else {
+        await createAuditDoc('paint_formulas', makeDocId('pf'), orgId, branchId, userProfile.id, {
+          ...formulaForm,
+          costPerLiterSatang: toSatang(formulaForm.costPerLiterBaht),
+        });
+        setFormulaModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'บันทึกสูตรผสมสีแล้ว', timer: 1300, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'บันทึกสูตรสีไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    } finally {
+      setSavingFormula(false);
+    }
+  };
+
+  const handleDeletePaintFormula = async (f: PaintFormula) => {
     if (!userProfile) return;
-    await createAuditDoc('paint_formulas', makeDocId('pf'), orgId, branchId, userProfile.id, {
-      ...formulaForm,
-      costPerLiterSatang: toSatang(formulaForm.costPerLiterBaht),
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบสูตรสี ${f.paintCode}?`,
+      text: `${f.brand} · ${f.colorName}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบสูตรสี',
+      cancelButtonText: 'ยกเลิก',
     });
-    setFormulaModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'บันทึกสูตรผสมสีแล้ว', timer: 1300, showConfirmButton: false });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('paint_formulas', f.id, orgId, branchId, userProfile.id, `ลบสูตรสี ${f.paintCode}`);
+      await Swal.fire({ icon: 'success', title: 'ลบสูตรสีเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'ลบสูตรสีไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
   };
 
   const handleSavePaintUsage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingUsage) return;
     const job = jobsState.data.find((j) => j.id === usageForm.jobId);
     const booth = paintBoothsState.data.find((b) => b.id === usageForm.boothId);
     if (!job) return;
-    const costSatang = toSatang(usageForm.materialCostBaht);
-    await createAuditDoc('paint_usage', makeDocId('pu'), orgId, branchId, userProfile.id, {
-      jobId: job.id,
-      jobNumber: job.jobNumber,
-      plateNumber: job.plateNumber,
-      paintCode: usageForm.paintCode,
-      colorName: usageForm.colorName,
-      panelsPainted: usageForm.panelsPainted,
-      primerMl: usageForm.primerMl,
-      baseMl: usageForm.baseMl,
-      clearMl: usageForm.clearMl,
-      thinnerMl: usageForm.thinnerMl,
-      hardenerMl: usageForm.hardenerMl,
-      materialCostSatang: costSatang,
-      mixerName: userProfile.displayName,
-      painterName: userProfile.displayName,
-      boothId: usageForm.boothId,
-      boothName: booth?.name || usageForm.boothId,
-      shadeCheckResult: usageForm.shadeCheckResult,
+    setSavingUsage(true);
+    try {
+      const costSatang = toSatang(usageForm.materialCostBaht);
+      await createAuditDoc('paint_usage', makeDocId('pu'), orgId, branchId, userProfile.id, {
+        jobId: job.id,
+        jobNumber: job.jobNumber,
+        plateNumber: job.plateNumber,
+        paintCode: usageForm.paintCode,
+        colorName: usageForm.colorName,
+        panelsPainted: usageForm.panelsPainted,
+        primerMl: usageForm.primerMl,
+        baseMl: usageForm.baseMl,
+        clearMl: usageForm.clearMl,
+        thinnerMl: usageForm.thinnerMl,
+        hardenerMl: usageForm.hardenerMl,
+        materialCostSatang: costSatang,
+        mixerName: userProfile.displayName,
+        painterName: userProfile.displayName,
+        boothId: usageForm.boothId,
+        boothName: booth?.name || usageForm.boothId,
+        shadeCheckResult: usageForm.shadeCheckResult,
+      });
+      await updateAuditDoc('job_orders', job.id, userProfile.id, {
+        paintCostSatang: (job.paintCostSatang || 0) + costSatang,
+      });
+      setUsageModalOpen(false);
+      await Swal.fire({ icon: 'success', title: 'บันทึกการใช้วัสดุสีและอัปเดตต้นทุนใบงานแล้ว', timer: 1400, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'บันทึกการใช้สีไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    } finally {
+      setSavingUsage(false);
+    }
+  };
+
+  const handleDeletePaintUsage = async (u: PaintUsage) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบบันทึกการใช้สี ${u.paintCode}?`,
+      text: `${u.jobNumber} · ${u.plateNumber}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบรายการ',
+      cancelButtonText: 'ยกเลิก',
     });
-    await updateAuditDoc('job_orders', job.id, userProfile.id, {
-      paintCostSatang: (job.paintCostSatang || 0) + costSatang,
-    });
-    setUsageModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'บันทึกการใช้วัสดุสีและอัปเดตต้นทุนใบงานแล้ว', timer: 1400, showConfirmButton: false });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('paint_usage', u.id, orgId, branchId, userProfile.id, `ลบการใช้สี ${u.jobNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบรายการเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'ลบรายการไม่สำเร็จ', text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด' });
+    }
   };
 
   const bodyJobs = useMemo(
@@ -322,10 +589,7 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
             </button>
             {can('job_orders', 'create') && (
               <button
-                onClick={() => {
-                  setJobForm((f) => ({ ...f, vehicleId: vehiclesState.data[0]?.id || '' }));
-                  setJobModalOpen(true);
-                }}
+                onClick={openNewJobModal}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white"
               >
                 <Plus className="h-4 w-4" />
@@ -340,7 +604,7 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
             title="ยังไม่มีใบสั่งซ่อม"
             description="เปิดใบสั่งซ่อมใหม่หรือแปลงจากใบเสนอราคาที่อนุมัติแล้ว เพื่อเริ่มติดตามงานและคำนวณต้นทุน-กำไร"
             actionLabel="เปิดใบสั่งซ่อม"
-            onAction={() => setJobModalOpen(true)}
+            onAction={openNewJobModal}
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -400,48 +664,79 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-                    <div className="flex items-center gap-2">
-                      <button onClick={() => setTaskModalJob(job)} className="rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTaskId(null);
+                          setTaskTitle('');
+                          setTaskModalJob(job);
+                        }}
+                        className="rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
                         + มอบหมายช่าง
                       </button>
-                      <button onClick={() => void handleSharePortal(job)} className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800">
+                      <button type="button" onClick={() => void handleSharePortal(job)} className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 hover:bg-slate-50 dark:hover:bg-slate-800">
                         <Share2 className="h-3.5 w-3.5" />
                         ลิงก์ลูกค้า
                       </button>
-                      <button onClick={() => void handleNotifyLine(job)} className="inline-flex items-center gap-1 rounded border border-[#22C55E] px-2.5 py-1 text-[#22C55E]">
+                      <button type="button" onClick={() => void handleNotifyLine(job)} className="inline-flex items-center gap-1 rounded border border-[#22C55E] px-2.5 py-1 text-[#22C55E]">
                         <Send className="h-3.5 w-3.5" />
                         LINE
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cust = customersState.data.find((c) => c.id === job.customerId);
+                          setA4Doc({
+                            docTitle: 'ใบสั่งซ่อม / JOB ORDER',
+                            docNumber: job.jobNumber,
+                            docDate: job.startDate,
+                            customerName: job.customerName,
+                            customerPhone: cust?.phone,
+                            vehiclePlate: job.plateNumber,
+                            vehicleSummary: job.vehicleSummary,
+                            items: [
+                              { code: job.repairType.toUpperCase(), description: job.repairSummary || 'งานซ่อมตามใบประเมินราคา', qty: 1, unit: 'งาน', unitPriceSatang: job.estimatedRevenueSatang, totalSatang: job.estimatedRevenueSatang },
+                            ],
+                            subtotalSatang: job.estimatedRevenueSatang,
+                            discountSatang: 0,
+                            vatRate: 0,
+                            vatSatang: 0,
+                            grandTotalSatang: job.estimatedRevenueSatang,
+                            qrValue: `${window.location.origin}/?job=${job.jobNumber}`,
+                            referenceCollection: 'job_orders',
+                            referenceId: job.id,
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#0F172A] dark:bg-[#2563EB] px-2.5 py-1 text-white"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        พิมพ์ A4
+                      </button>
                     </div>
-                    <button
-                      onClick={() => {
-                        const cust = customersState.data.find((c) => c.id === job.customerId);
-                        setA4Doc({
-                          docTitle: 'ใบสั่งซ่อม / JOB ORDER',
-                          docNumber: job.jobNumber,
-                          docDate: job.startDate,
-                          customerName: job.customerName,
-                          customerPhone: cust?.phone,
-                          vehiclePlate: job.plateNumber,
-                          vehicleSummary: job.vehicleSummary,
-                          items: [
-                            { code: job.repairType.toUpperCase(), description: job.repairSummary || 'งานซ่อมตามใบประเมินราคา', qty: 1, unit: 'งาน', unitPriceSatang: job.estimatedRevenueSatang, totalSatang: job.estimatedRevenueSatang },
-                          ],
-                          subtotalSatang: job.estimatedRevenueSatang,
-                          discountSatang: 0,
-                          vatRate: 0,
-                          vatSatang: 0,
-                          grandTotalSatang: job.estimatedRevenueSatang,
-                          qrValue: `${window.location.origin}/?job=${job.jobNumber}`,
-                          referenceCollection: 'job_orders',
-                          referenceId: job.id,
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 rounded bg-[#0F172A] dark:bg-[#2563EB] px-2.5 py-1 text-white"
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      พิมพ์ A4
-                    </button>
+                    {(can('job_orders', 'edit') || can('job_orders', 'delete')) && (
+                      <div className="flex items-center gap-1.5">
+                        {can('job_orders', 'edit') && (
+                          <button
+                            type="button"
+                            onClick={() => openEditJobModal(job)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> แก้ไข
+                          </button>
+                        )}
+                        {can('job_orders', 'delete') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteJob(job)}
+                            className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2.5 py-1 font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> ลบ
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -449,12 +744,12 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
           </div>
         )}
 
-        {/* Create Job Modal */}
+        {/* Create / Edit Job Modal */}
         {jobModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
-              <h3 className="text-base font-bold mb-4">เปิดใบสั่งซ่อมใหม่</h3>
-              <form onSubmit={handleCreateJob} className="space-y-3 text-xs">
+              <h3 className="text-base font-bold mb-4">{editingJobId ? 'แก้ไขใบสั่งซ่อม' : 'เปิดใบสั่งซ่อมใหม่'}</h3>
+              <form onSubmit={handleSaveJob} className="space-y-3 text-xs">
                 <select value={jobForm.vehicleId} onChange={(e) => setJobForm({ ...jobForm, vehicleId: e.target.value })} required className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2">
                   <option value="">-- เลือกรถยนต์ --</option>
                   {vehiclesState.data.map((v) => (
@@ -480,19 +775,21 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                 <textarea rows={2} placeholder="รายการซ่อมทั้งหมด" value={jobForm.repairSummary} onChange={(e) => setJobForm({ ...jobForm, repairSummary: e.target.value })} required className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
                 <div className="flex justify-end gap-2 pt-2">
                   <button type="button" onClick={() => setJobModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                  <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium">บันทึกใบสั่งซ่อม</button>
+                  <button type="submit" disabled={savingJob} className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium disabled:opacity-50">
+                    {savingJob ? 'กำลังบันทึก...' : editingJobId ? 'บันทึกการแก้ไข' : 'บันทึกใบสั่งซ่อม'}
+                  </button>
                 </div>
               </form>
             </div>
           </div>
         )}
 
-        {/* Assign Task Modal */}
+        {/* Assign / Edit Task Modal */}
         {taskModalJob && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
-              <h3 className="text-sm font-bold mb-3">มอบหมายงานย่อย · {taskModalJob.jobNumber}</h3>
-              <form onSubmit={handleCreateTask} className="space-y-3 text-xs">
+              <h3 className="text-sm font-bold mb-3">{editingTaskId ? 'แก้ไขงานช่าง' : 'มอบหมายงานย่อย'} · {taskModalJob.jobNumber}</h3>
+              <form onSubmit={handleSaveTask} className="space-y-3 text-xs">
                 <input placeholder="ชื่องาน (เช่น เคาะบังโคลนหน้าซ้าย)" value={taskTitle} onChange={(e) => setTaskTitle(e.target.value)} required className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
                 <select value={taskDept} onChange={(e) => setTaskDept(e.target.value as JobTask['department'])} className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2">
                   <option value="body_tech">แผนกเคาะตัวถัง</option>
@@ -508,8 +805,10 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                 </select>
                 <input type="number" placeholder="เวลามาตรฐาน (นาที)" value={taskMinutes} onChange={(e) => setTaskMinutes(Number(e.target.value))} className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
                 <div className="flex justify-end gap-2 pt-2">
-                  <button type="button" onClick={() => setTaskModalJob(null)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                  <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium">มอบหมายงาน</button>
+                  <button type="button" onClick={() => { setTaskModalJob(null); setEditingTaskId(null); }} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
+                  <button type="submit" disabled={savingTask} className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium disabled:opacity-50">
+                    {savingTask ? 'กำลังบันทึก...' : editingTaskId ? 'บันทึกการแก้ไข' : 'มอบหมายงาน'}
+                  </button>
                 </div>
               </form>
             </div>
@@ -659,7 +958,7 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-slate-500">ระบบบริหารงานทำสีรถยนต์ สูตรสี และสถานะห้องพ่นสี</div>
           <div className="flex gap-2">
-            <button onClick={() => setFormulaModalOpen(true)} className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium">
+            <button onClick={openNewPaintFormula} className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium">
               + เพิ่มสูตรผสมสี
             </button>
             <button onClick={() => { setUsageForm((f) => ({ ...f, jobId: jobsState.data[0]?.id || '' })); setUsageModalOpen(true); }} className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white">
@@ -711,6 +1010,7 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                     <th className="py-2 px-3 text-right">ปริมาณรวม (ml)</th>
                     <th className="py-2 px-3 text-right">ต้นทุนสี</th>
                     <th className="py-2 px-3">ผลเทียบเฉด</th>
+                    <th className="py-2 px-3 text-right">จัดการ</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -722,6 +1022,17 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                       <td className="py-2 px-3 text-right tabular-nums">{u.primerMl + u.baseMl + u.clearMl + u.thinnerMl + u.hardenerMl} ml</td>
                       <td className="py-2 px-3 text-right tabular-nums">{formatTHB(u.materialCostSatang)}</td>
                       <td className="py-2 px-3">{u.shadeCheckResult === 'pass' ? 'ผ่านตรงเฉด' : 'ปรับเฉด'}</td>
+                      <td className="py-2 px-3 text-right">
+                        {can('paint_work', 'delete') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePaintUsage(u)}
+                            className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-0.5 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                          >
+                            <Trash2 className="h-3 w-3" /> ลบ
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -738,11 +1049,33 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
               {paintFormulasState.data.map((f) => (
-                <div key={f.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+                <div key={f.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1.5">
                   <div className="font-bold text-[#2563EB]">{f.paintCode} · {f.colorName}</div>
                   <div>{f.brand} {f.model} ({f.paintType})</div>
                   <div className="text-slate-500">ยี่ห้อสี: {f.paintBrand} · อัตราส่วน: {f.baseMix} / เคลียร์ {f.clearCoatMix}</div>
                   <div className="tabular-nums font-medium">ต้นทุน/ลิตร: {formatTHB(f.costPerLiterSatang)}</div>
+                  {(can('paint_work', 'edit') || can('paint_work', 'delete')) && (
+                    <div className="flex justify-end gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {can('paint_work', 'edit') && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPaintFormula(f)}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-medium hover:border-[#2563EB] hover:text-[#2563EB]"
+                        >
+                          <Edit3 className="h-3 w-3" /> แก้ไข
+                        </button>
+                      )}
+                      {can('paint_work', 'delete') && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeletePaintFormula(f)}
+                          className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-0.5 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                        >
+                          <Trash2 className="h-3 w-3" /> ลบ
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -752,7 +1085,7 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
         {formulaModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
-              <h3 className="text-base font-bold mb-3">เพิ่มสูตรผสมสีมาตรฐาน</h3>
+              <h3 className="text-base font-bold mb-3">{editingFormulaId ? 'แก้ไขสูตรผสมสี' : 'เพิ่มสูตรผสมสีมาตรฐาน'}</h3>
               <form onSubmit={handleSavePaintFormula} className="space-y-3 text-xs">
                 <div className="grid grid-cols-2 gap-3">
                   <input placeholder="ยี่ห้อรถ *" value={formulaForm.brand} onChange={(e) => setFormulaForm({ ...formulaForm, brand: e.target.value })} required className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
@@ -764,7 +1097,9 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setFormulaModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                  <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-white">บันทึก</button>
+                  <button type="submit" disabled={savingFormula} className="rounded-lg bg-[#2563EB] px-4 py-2 text-white disabled:opacity-50">
+                    {savingFormula ? 'กำลังบันทึก...' : 'บันทึก'}
+                  </button>
                 </div>
               </form>
             </div>
@@ -792,7 +1127,9 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
                 </div>
                 <div className="flex justify-end gap-2">
                   <button type="button" onClick={() => setUsageModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                  <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-white">บันทึก</button>
+                  <button type="submit" disabled={savingUsage} className="rounded-lg bg-[#2563EB] px-4 py-2 text-white disabled:opacity-50">
+                    {savingUsage ? 'กำลังบันทึก...' : 'บันทึก'}
+                  </button>
                 </div>
               </form>
             </div>
@@ -828,29 +1165,65 @@ export const WorkshopFlowModule: React.FC<{ mode: WorkshopMode }> = ({ mode }) =
               {t.issueNote && (
                 <div className="text-xs text-[#EF4444]">ปัญหาที่พบ: {t.issueNote}</div>
               )}
-              <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
-                {t.taskState === 'assigned' && (
-                  <button onClick={() => void handleTaskAction(t, 'accept')} className="rounded bg-[#2563EB] px-2.5 py-1 text-white">รับงาน</button>
-                )}
-                {(t.taskState === 'accepted' || t.taskState === 'paused') && (
-                  <button onClick={() => void handleTaskAction(t, 'start')} className="inline-flex items-center gap-1 rounded bg-[#22C55E] px-2.5 py-1 text-white">
-                    <Play className="h-3 w-3" /> {t.taskState === 'paused' ? 'ทำต่อ' : 'เริ่มงาน'}
-                  </button>
-                )}
-                {t.taskState === 'in_progress' && (
-                  <button onClick={() => void handleTaskAction(t, 'pause')} className="inline-flex items-center gap-1 rounded bg-[#F59E0B] px-2.5 py-1 text-slate-950">
-                    <Pause className="h-3 w-3" /> พักงาน
-                  </button>
-                )}
-                {t.taskState !== 'completed' && (
-                  <>
-                    <button onClick={() => void handleTaskAction(t, 'complete')} className="inline-flex items-center gap-1 rounded border border-[#22C55E] px-2.5 py-1 text-[#22C55E]">
-                      <CheckCircle2 className="h-3 w-3" /> เสร็จสิ้น
+              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {t.taskState === 'assigned' && (
+                    <button onClick={() => void handleTaskAction(t, 'accept')} className="rounded bg-[#2563EB] px-2.5 py-1 text-white">รับงาน</button>
+                  )}
+                  {(t.taskState === 'accepted' || t.taskState === 'paused') && (
+                    <button onClick={() => void handleTaskAction(t, 'start')} className="inline-flex items-center gap-1 rounded bg-[#22C55E] px-2.5 py-1 text-white">
+                      <Play className="h-3 w-3" /> {t.taskState === 'paused' ? 'ทำต่อ' : 'เริ่มงาน'}
                     </button>
-                    <button onClick={() => void handleTaskAction(t, 'issue')} className="rounded border border-[#EF4444] px-2.5 py-1 text-[#EF4444]">
-                      แจ้งปัญหา
+                  )}
+                  {t.taskState === 'in_progress' && (
+                    <button onClick={() => void handleTaskAction(t, 'pause')} className="inline-flex items-center gap-1 rounded bg-[#F59E0B] px-2.5 py-1 text-slate-950">
+                      <Pause className="h-3 w-3" /> พักงาน
                     </button>
-                  </>
+                  )}
+                  {t.taskState !== 'completed' && (
+                    <>
+                      <button onClick={() => void handleTaskAction(t, 'complete')} className="inline-flex items-center gap-1 rounded border border-[#22C55E] px-2.5 py-1 text-[#22C55E]">
+                        <CheckCircle2 className="h-3 w-3" /> เสร็จสิ้น
+                      </button>
+                      <button onClick={() => void handleTaskAction(t, 'issue')} className="rounded border border-[#EF4444] px-2.5 py-1 text-[#EF4444]">
+                        แจ้งปัญหา
+                      </button>
+                    </>
+                  )}
+                </div>
+                {(can('technician_tasks', 'edit') || can('technician_tasks', 'delete')) && (
+                  <div className="flex items-center gap-1.5">
+                    {can('technician_tasks', 'edit') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const parentJob = jobsState.data.find((j) => j.id === t.jobId);
+                          if (!parentJob) return;
+                          setEditingTaskId(t.id);
+                          setTaskTitle(t.title);
+                          setTaskDept(t.department);
+                          setTaskMinutes(t.standardMinutes);
+                          const matchedEmp = employeesState.data.find(
+                            (e) => e.userId === t.assigneeId || e.id === t.assigneeId,
+                          );
+                          setTaskAssigneeId(matchedEmp?.id || '');
+                          setTaskModalJob(parentJob);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium hover:border-[#2563EB] hover:text-[#2563EB]"
+                      >
+                        <Edit3 className="h-3 w-3" /> แก้ไข
+                      </button>
+                    )}
+                    {can('technician_tasks', 'delete') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteTask(t)}
+                        className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                      >
+                        <Trash2 className="h-3 w-3" /> ลบ
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

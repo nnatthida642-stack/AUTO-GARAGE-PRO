@@ -72,6 +72,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   // Stock Movement modal
   const [moveModalOpen, setMoveModalOpen] = useState(false);
+  const [savingMove, setSavingMove] = useState(false);
   const [moveForm, setMoveForm] = useState({
     productId: '',
     movementType: 'issue' as StockMovement['movementType'],
@@ -99,6 +100,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   // PO modal
   const [poModalOpen, setPoModalOpen] = useState(false);
+  const [editingPOId, setEditingPOId] = useState<string | null>(null);
+  const [savingPO, setSavingPO] = useState(false);
+  const [receivingPOId, setReceivingPOId] = useState<string | null>(null);
   const [poSupplierId, setPoSupplierId] = useState('');
   const [poExpectedDate, setPoExpectedDate] = useState(todayBangkokISO());
   const [poItems, setPoItems] = useState<Array<{ productId: string; qtyOrdered: number; unitCostBaht: number; linkedJobId: string }>>([
@@ -156,7 +160,31 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingProd) return;
+
+    if (!editingProdId) {
+      const normName = normalizeThaiSearch(prodForm.name);
+      const normPart = prodForm.partNumber.trim().toLowerCase();
+      const normBarcode = prodForm.barcode.trim().toLowerCase();
+      const dupProd = productsState.data.find(
+        (p) =>
+          (normName && normalizeThaiSearch(p.name) === normName) ||
+          (normPart && (p.partNumber || '').trim().toLowerCase() === normPart) ||
+          (normBarcode && (p.barcode || '').trim().toLowerCase() === normBarcode),
+      );
+      if (dupProd) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบสินค้าที่มีชื่อหรือรหัสซ้ำกันในคลัง',
+          text: `${dupProd.itemCode} · ${dupProd.name} (คงเหลือ ${dupProd.quantityOnHand} ${dupProd.unit}) ต้องการเพิ่มซ้ำใช่หรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'บันทึกเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
     setSavingProd(true);
     try {
       const sup = suppliersState.data.find((s) => s.id === prodForm.supplierId);
@@ -280,8 +308,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   const handleExecuteMovement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile || !moveForm.productId) return;
+    if (!userProfile || !moveForm.productId || savingMove) return;
     const job = jobsState.data.find((j) => j.id === moveForm.jobId);
+    setSavingMove(true);
     try {
       const res = await executeStockMovement({
         orgId,
@@ -308,6 +337,8 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
         title: 'ไม่สามารถตัดสต๊อกได้',
         text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
       });
+    } finally {
+      setSavingMove(false);
     }
   };
 
@@ -343,7 +374,29 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
   const handleSaveSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingSup) return;
+
+    if (!editingSupId) {
+      const normName = normalizeThaiSearch(supForm.name);
+      const normPhone = supForm.phone.replace(/\D/g, '');
+      const dupSup = suppliersState.data.find(
+        (s) =>
+          (normName && normalizeThaiSearch(s.name) === normName) ||
+          (normPhone.length >= 9 && (s.phone || '').replace(/\D/g, '') === normPhone),
+      );
+      if (dupSup) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบข้อมูลผู้จำหน่ายที่อาจซ้ำกัน',
+          text: `${dupSup.supplierCode} · ${dupSup.name} (${dupSup.phone}) ต้องการเพิ่มซ้ำใช่หรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'บันทึกเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
     setSavingSup(true);
     try {
       if (editingSupId) {
@@ -429,9 +482,34 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
     }
   };
 
-  const handleCreatePO = async (e: React.FormEvent) => {
+  const openNewPO = () => {
+    setEditingPOId(null);
+    setPoSupplierId(suppliersState.data[0]?.id || '');
+    setPoExpectedDate(todayBangkokISO());
+    setPoItems([{ productId: '', qtyOrdered: 1, unitCostBaht: 0, linkedJobId: '' }]);
+    setPoModalOpen(true);
+  };
+
+  const openEditPO = (po: PurchaseOrder) => {
+    setEditingPOId(po.id);
+    setPoSupplierId(po.supplierId);
+    setPoExpectedDate(po.expectedDate || todayBangkokISO());
+    setPoItems(
+      po.items.length > 0
+        ? po.items.map((it) => ({
+            productId: it.productId,
+            qtyOrdered: it.qtyOrdered,
+            unitCostBaht: fromSatang(it.unitCostSatang || 0),
+            linkedJobId: it.linkedJobId || '',
+          }))
+        : [{ productId: '', qtyOrdered: 1, unitCostBaht: 0, linkedJobId: '' }],
+    );
+    setPoModalOpen(true);
+  };
+
+  const handleSavePO = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingPO) return;
     const sup = suppliersState.data.find((s) => s.id === poSupplierId);
     if (!sup) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกผู้จำหน่าย' });
@@ -457,33 +535,98 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
       return;
     }
 
-    const totalAmountSatang = items.reduce((s, it) => s + it.qtyOrdered * it.unitCostSatang, 0);
-    const poId = makeDocId('po');
-    const poNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'PO');
+    if (!editingPOId) {
+      const dupPO = poState.data.find(
+        (p) => p.supplierId === sup.id && p.expectedDate === poExpectedDate && p.poStatus !== 'received',
+      );
+      if (dupPO) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบใบสั่งซื้อค้างรับของผู้จำหน่ายนี้ในวันเดียวกัน',
+          text: `${dupPO.poNumber} · ${dupPO.supplierName} ต้องการออกใบสั่งซื้อเพิ่มอีกใบหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'ออกใบสั่งซื้อเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
 
-    await createAuditDoc(
-      'purchase_orders',
-      poId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        poNumber,
-        supplierId: sup.id,
-        supplierName: sup.name,
-        expectedDate: poExpectedDate,
-        items,
-        totalAmountSatang,
-        poStatus: 'ordered',
-      },
-      'active',
-    );
-    setPoModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'ออกใบสั่งซื้อ (PO) สำเร็จ', text: `เลขที่ ${poNumber}` });
+    setSavingPO(true);
+    try {
+      const totalAmountSatang = items.reduce((s, it) => s + it.qtyOrdered * it.unitCostSatang, 0);
+      if (editingPOId) {
+        await updateAuditDoc('purchase_orders', editingPOId, userProfile.id, {
+          supplierId: sup.id,
+          supplierName: sup.name,
+          expectedDate: poExpectedDate,
+          items,
+          totalAmountSatang,
+        });
+        setPoModalOpen(false);
+        setEditingPOId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขใบสั่งซื้อ (PO) สำเร็จ', timer: 1400, showConfirmButton: false });
+      } else {
+        const poId = makeDocId('po');
+        const poNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'PO');
+
+        await createAuditDoc(
+          'purchase_orders',
+          poId,
+          orgId,
+          branchId,
+          userProfile.id,
+          {
+            poNumber,
+            supplierId: sup.id,
+            supplierName: sup.name,
+            expectedDate: poExpectedDate,
+            items,
+            totalAmountSatang,
+            poStatus: 'ordered',
+          },
+          'active',
+        );
+        setPoModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'ออกใบสั่งซื้อ (PO) สำเร็จ', text: `เลขที่ ${poNumber}` });
+      }
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกใบสั่งซื้อไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingPO(false);
+    }
+  };
+
+  const handleDeletePO = async (po: PurchaseOrder) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบใบสั่งซื้อ ${po.poNumber}?`,
+      text: `${po.supplierName} · ยอด ${formatTHB(po.totalAmountSatang)}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบใบสั่งซื้อ',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('purchase_orders', po.id, orgId, branchId, userProfile.id, `ลบใบสั่งซื้อ ${po.poNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบใบสั่งซื้อเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบใบสั่งซื้อไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const handleReceivePO = async (po: PurchaseOrder) => {
-    if (!userProfile) return;
+    if (!userProfile || receivingPOId) return;
     const confirm = await Swal.fire({
       icon: 'question',
       title: `ยืนยันรับสินค้าเข้าคลังตามใบ ${po.poNumber}?`,
@@ -494,56 +637,67 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
     });
     if (!confirm.isConfirmed) return;
 
-    for (const item of po.items) {
-      const remaining = item.qtyOrdered - item.qtyReceived;
-      if (remaining > 0) {
-        await executeStockMovement({
-          orgId,
-          branchId,
-          userId: userProfile.id,
-          productId: item.productId,
-          movementType: 'receive',
-          quantity: remaining,
-          unitCostSatang: item.unitCostSatang,
+    setReceivingPOId(po.id);
+    try {
+      for (const item of po.items) {
+        const remaining = item.qtyOrdered - item.qtyReceived;
+        if (remaining > 0) {
+          await executeStockMovement({
+            orgId,
+            branchId,
+            userId: userProfile.id,
+            productId: item.productId,
+            movementType: 'receive',
+            quantity: remaining,
+            unitCostSatang: item.unitCostSatang,
+            poId: po.id,
+            referenceNo: po.poNumber,
+            notes: `รับสินค้าจาก PO ${po.poNumber}`,
+          });
+        }
+      }
+
+      const updatedItems = po.items.map((it) => ({ ...it, qtyReceived: it.qtyOrdered }));
+      await updateAuditDoc('purchase_orders', po.id, userProfile.id, {
+        items: updatedItems,
+        poStatus: 'received',
+        status: 'closed',
+      });
+
+      await createAuditDoc(
+        'goods_receipts',
+        makeDocId('gr'),
+        orgId,
+        branchId,
+        userProfile.id,
+        {
           poId: po.id,
-          referenceNo: po.poNumber,
-          notes: `รับสินค้าจาก PO ${po.poNumber}`,
+          poNumber: po.poNumber,
+          supplierId: po.supplierId,
+          supplierName: po.supplierName,
+          receivedDate: todayBangkokISO(),
+          totalAmountSatang: po.totalAmountSatang,
+        },
+        'received',
+      );
+
+      const sup = suppliersState.data.find((s) => s.id === po.supplierId);
+      if (sup) {
+        await updateAuditDoc('suppliers', sup.id, userProfile.id, {
+          totalPurchasedSatang: Number(sup.totalPurchasedSatang || 0) + po.totalAmountSatang,
         });
       }
-    }
 
-    const updatedItems = po.items.map((it) => ({ ...it, qtyReceived: it.qtyOrdered }));
-    await updateAuditDoc('purchase_orders', po.id, userProfile.id, {
-      items: updatedItems,
-      poStatus: 'received',
-      status: 'closed',
-    });
-
-    await createAuditDoc(
-      'goods_receipts',
-      makeDocId('gr'),
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        poId: po.id,
-        poNumber: po.poNumber,
-        supplierId: po.supplierId,
-        supplierName: po.supplierName,
-        receivedDate: todayBangkokISO(),
-        totalAmountSatang: po.totalAmountSatang,
-      },
-      'received',
-    );
-
-    const sup = suppliersState.data.find((s) => s.id === po.supplierId);
-    if (sup) {
-      await updateAuditDoc('suppliers', sup.id, userProfile.id, {
-        totalPurchasedSatang: Number(sup.totalPurchasedSatang || 0) + po.totalAmountSatang,
+      await Swal.fire({ icon: 'success', title: 'รับสินค้าเข้าคลังครบถ้วนแล้ว' });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'รับสินค้าเข้าคลังไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
       });
+    } finally {
+      setReceivingPOId(null);
     }
-
-    await Swal.fire({ icon: 'success', title: 'รับสินค้าเข้าคลังครบถ้วนแล้ว' });
   };
 
   if (productsState.loading || poState.loading || suppliersState.loading) {
@@ -874,7 +1028,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setMoveModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกรายการ</button>
+                <button type="submit" disabled={savingMove} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white disabled:opacity-50">
+                  {savingMove ? 'กำลังบันทึก...' : 'บันทึกรายการ'}
+                </button>
               </div>
             </form>
           </div>
@@ -903,7 +1059,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
           </div>
           {can('purchasing', 'create') && (
             <button
-              onClick={() => setPoModalOpen(true)}
+              onClick={openNewPO}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
             >
               <ShoppingCart className="h-4 w-4" /> สร้างใบสั่งซื้อ (PO)
@@ -916,7 +1072,7 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
             title="ยังไม่มีใบสั่งซื้อในระบบ"
             description="สร้างใบสั่งซื้อ (PO) ไปยังผู้จำหน่ายเพื่อสั่งซื้ออะไหล่หรือสีพ่นรถยนต์"
             actionLabel={can('purchasing', 'create') ? 'สร้างใบสั่งซื้อ (PO)' : undefined}
-            onAction={() => setPoModalOpen(true)}
+            onAction={openNewPO}
           />
         ) : (
           <div className="overflow-x-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
@@ -946,14 +1102,35 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      {po.poStatus !== 'received' && can('purchasing', 'edit') && (
-                        <button
-                          onClick={() => void handleReceivePO(po)}
-                          className="inline-flex items-center gap-1 rounded bg-[#22C55E] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" /> รับสินค้าเข้าคลัง
-                        </button>
-                      )}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {po.poStatus !== 'received' && can('purchasing', 'edit') && (
+                          <>
+                            <button
+                              disabled={receivingPOId === po.id}
+                              onClick={() => void handleReceivePO(po)}
+                              className="inline-flex items-center gap-1 rounded bg-[#22C55E] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" /> {receivingPOId === po.id ? 'กำลังรับ...' : 'รับสินค้าเข้าคลัง'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditPO(po)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                            >
+                              <Edit3 className="h-3 w-3" /> แก้ไข
+                            </button>
+                          </>
+                        )}
+                        {can('purchasing', 'delete') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePO(po)}
+                            className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                          >
+                            <Trash2 className="h-3 w-3" /> ลบ
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -964,9 +1141,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
         {poModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-            <form onSubmit={handleCreatePO} className="w-full max-w-2xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 my-auto text-xs">
+            <form onSubmit={handleSavePO} className="w-full max-w-2xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 my-auto text-xs">
               <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold">สร้างใบสั่งซื้อ (PO)</h3>
+                <h3 className="text-base font-bold">{editingPOId ? 'แก้ไขใบสั่งซื้อ (PO)' : 'สร้างใบสั่งซื้อ (PO)'}</h3>
                 <button type="button" onClick={() => setPoModalOpen(false)} className="text-slate-500">ปิด</button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1043,7 +1220,9 @@ export const InventoryPurchasingModule: React.FC<{ mode: SupplyMode }> = ({ mode
 
               <div className="flex justify-end gap-2 pt-3">
                 <button type="button" onClick={() => setPoModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white">บันทึกใบสั่งซื้อ</button>
+                <button type="submit" disabled={savingPO} className="rounded-lg bg-[#2563EB] px-4 py-2 font-medium text-white disabled:opacity-50">
+                  {savingPO ? 'กำลังบันทึก...' : editingPOId ? 'บันทึกการแก้ไข' : 'บันทึกใบสั่งซื้อ'}
+                </button>
               </div>
             </form>
           </div>

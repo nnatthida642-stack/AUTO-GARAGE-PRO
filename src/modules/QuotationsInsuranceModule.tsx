@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
-import { Plus, FileSpreadsheet, ShieldCheck, Printer, ArrowRightCircle, Trash2 } from 'lucide-react';
+import { Plus, FileSpreadsheet, ShieldCheck, Printer, ArrowRightCircle, Trash2, Edit3 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
-import { CLAIM_STAGES, QUOTATION_CATEGORY_LABELS } from '../lib/constants';
+import { CLAIM_STAGES, DEFAULT_BRANCH_ID, DEFAULT_ORG_ID, QUOTATION_CATEGORY_LABELS } from '../lib/constants';
 import {
   calcQuotationTotals,
   formatTHB,
@@ -17,6 +17,7 @@ import {
   createAuditDoc,
   generateDocumentNumber,
   makeDocId,
+  softDeleteAuditDoc,
   updateAuditDoc,
 } from '../services/firestoreService';
 import type {
@@ -24,6 +25,7 @@ import type {
   Customer,
   InsuranceClaim,
   InsuranceCompany,
+  JobOrder,
   Quotation,
   QuotationItem,
   QuotationItemCategory,
@@ -35,8 +37,8 @@ import { A4DocumentModal, type A4DocumentPayload } from '../components/common/A4
 
 export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insurance' }> = ({ mode }) => {
   const { userProfile, activeBranchId, can, settings } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
   const calendar = settings?.dateCalendar || 'BE';
   const defaultVat = settings?.vatRate ?? 7;
 
@@ -45,8 +47,13 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
   const companiesState = useFirestoreCollection<InsuranceCompany>('insurance_companies', { realtime: true });
   const vehiclesState = useFirestoreCollection<Vehicle>('vehicles');
   const customersState = useFirestoreCollection<Customer>('customers');
+  const jobsState = useFirestoreCollection<JobOrder>('job_orders');
 
   const [qtModalOpen, setQtModalOpen] = useState(false);
+  const [editingQtId, setEditingQtId] = useState<string | null>(null);
+  const [savingQt, setSavingQt] = useState(false);
+  const [savingApprove, setSavingApprove] = useState(false);
+  const [convertingQtId, setConvertingQtId] = useState<string | null>(null);
   const [qtVehicleId, setQtVehicleId] = useState('');
   const [qtDiscountBaht, setQtDiscountBaht] = useState('0');
   const [qtVatRate, setQtVatRate] = useState(String(defaultVat));
@@ -69,7 +76,11 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
 
   // Insurance states
   const [insModalOpen, setInsModalOpen] = useState(false);
+  const [editingClaimId, setEditingClaimId] = useState<string | null>(null);
+  const [savingClaim, setSavingClaim] = useState(false);
+  const [advancingClaimId, setAdvancingClaimId] = useState<string | null>(null);
   const [coModalOpen, setCoModalOpen] = useState(false);
+  const [savingCo, setSavingCo] = useState(false);
   const [coForm, setCoForm] = useState({ code: '', name: '', contactName: '', phone: '', creditDays: 30 });
   const [claimForm, setClaimForm] = useState({
     vehicleId: '',
@@ -110,156 +121,503 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
     return { mapped, totals };
   }, [qtItems, qtVatRate, qtDiscountBaht]);
 
+  const openNewQuotation = () => {
+    setEditingQtId(null);
+    setQtVehicleId(vehiclesState.data[0]?.id || '');
+    setQtDiscountBaht('0');
+    setQtVatRate(String(defaultVat));
+    setQtValidUntil(todayBangkokISO());
+    setQtItems([
+      { code: 'LBR-01', category: 'labor_body', description: 'ค่าแรงเคาะตัวถัง', qty: 1, unit: 'งาน', costBaht: 1500, priceBaht: 3500, discountBaht: 0 },
+    ]);
+    setQtModalOpen(true);
+  };
+
+  const openEditQuotation = (qt: Quotation) => {
+    setEditingQtId(qt.id);
+    setQtVehicleId(qt.vehicleId);
+    setQtDiscountBaht(String(fromSatang(qt.discountSatang || 0)));
+    setQtVatRate(String(qt.vatRate ?? defaultVat));
+    setQtValidUntil(qt.validUntil || todayBangkokISO());
+    setQtItems(
+      qt.items.length > 0
+        ? qt.items.map((it) => ({
+            code: it.code || '',
+            category: it.category,
+            description: it.description,
+            qty: it.qty,
+            unit: it.unit || 'งาน',
+            costBaht: fromSatang(it.costSatang || 0),
+            priceBaht: fromSatang(it.unitPriceSatang || 0),
+            discountBaht: fromSatang(it.discountSatang || 0),
+          }))
+        : [{ code: 'LBR-01', category: 'labor_body', description: '', qty: 1, unit: 'งาน', costBaht: 0, priceBaht: 0, discountBaht: 0 }],
+    );
+    setQtModalOpen(true);
+  };
+
   const handleSaveQuotation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingQt) return;
     const veh = vehiclesState.data.find((v) => v.id === qtVehicleId);
     if (!veh) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกรถยนต์' });
       return;
     }
 
-    const qtId = makeDocId('qt');
-    const qtNum = await generateDocumentNumber(orgId, branchId, userProfile.id, 'QT');
-    await createAuditDoc(
-      'quotations',
-      qtId,
-      orgId,
-      branchId,
-      userProfile.id,
-      {
-        quotationNumber: qtNum,
-        revision: 1,
-        customerId: veh.customerId,
-        customerName: veh.customerName,
-        vehicleId: veh.id,
-        plateNumber: veh.plateNumber,
-        vehicleSummary: `${veh.brand} ${veh.model}`,
-        items: qtComputed.mapped,
-        vatRate: Number(qtVatRate) || 0,
-        ...qtComputed.totals,
-        validUntil: qtValidUntil,
-        searchNormalized: normalizeThaiSearch(qtNum, veh.plateNumber, veh.customerName),
-      },
-      'pending_approval',
-    );
-    await createAuditDoc('quotation_revisions', makeDocId('qrev'), orgId, branchId, userProfile.id, {
-      quotationId: qtId,
-      quotationNumber: qtNum,
-      revision: 1,
-      grandTotalSatang: qtComputed.totals.grandTotalSatang,
+    if (!editingQtId) {
+      const existingPending = quotationsState.data.find(
+        (q) =>
+          q.vehicleId === veh.id &&
+          q.status === 'pending_approval' &&
+          !q.convertedJobId,
+      );
+      if (existingPending) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบใบเสนอราคารออนุมัติของรถคันนี้อยู่แล้ว',
+          text: `รถทะเบียน ${veh.plateNumber} มีใบเสนอราคาเลขที่ ${existingPending.quotationNumber} ที่ยังรออนุมัติอยู่ ต้องการสร้างใบเสนอราคาเพิ่มอีกฉบับหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'สร้างเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
+    setSavingQt(true);
+    try {
+      if (editingQtId) {
+        const existing = quotationsState.data.find((q) => q.id === editingQtId);
+        const nextRev = Number(existing?.revision || 1) + 1;
+        await updateAuditDoc('quotations', editingQtId, userProfile.id, {
+          revision: nextRev,
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          vehicleSummary: `${veh.brand} ${veh.model}`,
+          items: qtComputed.mapped,
+          vatRate: Number(qtVatRate) || 0,
+          ...qtComputed.totals,
+          validUntil: qtValidUntil,
+          searchNormalized: normalizeThaiSearch(existing?.quotationNumber || '', veh.plateNumber, veh.customerName),
+        });
+        await createAuditDoc('quotation_revisions', makeDocId('qrev'), orgId, branchId, userProfile.id, {
+          quotationId: editingQtId,
+          quotationNumber: existing?.quotationNumber || '',
+          revision: nextRev,
+          grandTotalSatang: qtComputed.totals.grandTotalSatang,
+        });
+        setQtModalOpen(false);
+        setEditingQtId(null);
+        await Swal.fire({
+          icon: 'success',
+          title: 'แก้ไขใบเสนอราคาสำเร็จ',
+          text: `${existing?.quotationNumber || ''} (Rev.${nextRev})`,
+          timer: 1500,
+          showConfirmButton: false,
+        });
+      } else {
+        const qtId = makeDocId('qt');
+        const qtNum = await generateDocumentNumber(orgId, branchId, userProfile.id, 'QT');
+        await createAuditDoc(
+          'quotations',
+          qtId,
+          orgId,
+          branchId,
+          userProfile.id,
+          {
+            quotationNumber: qtNum,
+            revision: 1,
+            customerId: veh.customerId,
+            customerName: veh.customerName,
+            vehicleId: veh.id,
+            plateNumber: veh.plateNumber,
+            vehicleSummary: `${veh.brand} ${veh.model}`,
+            items: qtComputed.mapped,
+            vatRate: Number(qtVatRate) || 0,
+            ...qtComputed.totals,
+            validUntil: qtValidUntil,
+            searchNormalized: normalizeThaiSearch(qtNum, veh.plateNumber, veh.customerName),
+          },
+          'pending_approval',
+        );
+        await createAuditDoc('quotation_revisions', makeDocId('qrev'), orgId, branchId, userProfile.id, {
+          quotationId: qtId,
+          quotationNumber: qtNum,
+          revision: 1,
+          grandTotalSatang: qtComputed.totals.grandTotalSatang,
+        });
+        setQtModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'สร้างใบเสนอราคาสำเร็จ', text: qtNum, timer: 1500, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกใบเสนอราคาไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingQt(false);
+    }
+  };
+
+  const handleDeleteQuotation = async (qt: Quotation) => {
+    if (!userProfile) return;
+    const res = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบใบเสนอราคา ${qt.quotationNumber}?`,
+      text: `${qt.plateNumber} · ${qt.customerName}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบรายการ',
+      cancelButtonText: 'ยกเลิก',
     });
-    setQtModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'สร้างใบเสนอราคาสำเร็จ', text: qtNum, timer: 1500, showConfirmButton: false });
+    if (!res.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('quotations', qt.id, orgId, branchId, userProfile.id, `ลบใบเสนอราคา ${qt.quotationNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบใบเสนอราคาเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบใบเสนอราคาไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const handleApproveQuotation = async () => {
-    if (!approvalModalQt || !userProfile) return;
-    await updateAuditDoc('quotations', approvalModalQt.id, userProfile.id, {
-      status: 'approved',
-      approvedAt: new Date().toISOString(),
-      approvedByCustomer: approvalModalQt.customerName,
-      customerSignature: customerSig,
-    });
-    setApprovalModalQt(null);
-    await Swal.fire({ icon: 'success', title: 'อนุมัติใบเสนอราคาแล้ว', timer: 1400, showConfirmButton: false });
+    if (!approvalModalQt || !userProfile || savingApprove) return;
+    setSavingApprove(true);
+    try {
+      await updateAuditDoc('quotations', approvalModalQt.id, userProfile.id, {
+        status: 'approved',
+        approvedAt: new Date().toISOString(),
+        approvedByCustomer: approvalModalQt.customerName,
+        customerSignature: customerSig,
+      });
+      setApprovalModalQt(null);
+      await Swal.fire({ icon: 'success', title: 'อนุมัติใบเสนอราคาแล้ว', timer: 1400, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'อนุมัติใบเสนอราคาไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingApprove(false);
+    }
   };
 
   const handleConvertToJobOrder = async (qt: Quotation) => {
-    if (!userProfile) return;
-    if (qt.convertedJobId) {
-      await Swal.fire({ icon: 'info', title: 'ใบเสนอราคานี้สร้างใบสั่งซ่อมแล้ว' });
+    if (!userProfile || convertingQtId) return;
+    const existingConvertedJob = jobsState.data.find(
+      (j) => j.quotationId === qt.id || j.id === qt.convertedJobId,
+    );
+    if (qt.convertedJobId || existingConvertedJob) {
+      await Swal.fire({
+        icon: 'info',
+        title: 'ใบเสนอราคานี้สร้างใบสั่งซ่อมแล้ว',
+        text: existingConvertedJob ? `อ้างอิงใบงาน ${existingConvertedJob.jobNumber}` : undefined,
+      });
       return;
     }
-    const jobId = makeDocId('job');
-    const jobNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'JOB');
-    const hasBodyOrPaint = qt.items.some((i) => i.category === 'labor_body' || i.category === 'labor_paint' || i.category === 'paint_material');
-    await createAuditDoc('job_orders', jobId, orgId, branchId, userProfile.id, {
-      jobNumber,
-      quotationId: qt.id,
-      customerId: qt.customerId,
-      customerName: qt.customerName,
-      vehicleId: qt.vehicleId,
-      plateNumber: qt.plateNumber,
-      vehicleSummary: qt.vehicleSummary,
-      repairType: hasBodyOrPaint ? 'body_paint' : 'engine',
-      urgency: 'normal',
-      workflowStep: 'approved',
-      completedSteps: ['appointment', 'checkin', 'damage_inspect', 'estimating', 'approved'],
-      progressPercent: 25,
-      startDate: todayBangkokISO(),
-      dueDate: qt.validUntil || todayBangkokISO(),
-      standardHours: 8,
-      actualHours: 0,
-      estimatedRevenueSatang: qt.subtotalSatang,
-      actualRevenueSatang: qt.subtotalSatang,
-      estimatedCostSatang: qt.totalCostSatang,
-      partsCostSatang: 0,
-      paintCostSatang: 0,
-      laborCostSatang: 0,
-      subcontractCostSatang: 0,
-      reworkCostSatang: 0,
-      qcPassed: false,
-      repairSummary: qt.items.map((i) => i.description).join(', '),
-      searchNormalized: normalizeThaiSearch(jobNumber, qt.plateNumber, qt.customerName),
-    });
-    await updateAuditDoc('quotations', qt.id, userProfile.id, { convertedJobId: jobId });
-    await Swal.fire({ icon: 'success', title: 'เปิดใบสั่งซ่อมเรียบร้อย', text: `เลขที่ใบงาน ${jobNumber}`, timer: 1800, showConfirmButton: false });
+
+    const activeVehicleJob = jobsState.data.find(
+      (j) =>
+        j.vehicleId === qt.vehicleId &&
+        j.workflowStep !== 'delivered' &&
+        j.workflowStep !== 'closed' &&
+        j.status !== 'closed',
+    );
+    if (activeVehicleJob) {
+      const confirmDup = await Swal.fire({
+        icon: 'warning',
+        title: 'รถคันนี้มีใบสั่งซ่อมที่ยังไม่ปิดงานอยู่แล้ว',
+        text: `ทะเบียน ${qt.plateNumber} มีใบงาน ${activeVehicleJob.jobNumber} กำลังดำเนินการอยู่ ต้องการเปิดใบงานใหม่อีกใบหรือไม่?`,
+        showCancelButton: true,
+        confirmButtonText: 'เปิดใบงานเพิ่ม',
+        cancelButtonText: 'ยกเลิก',
+      });
+      if (!confirmDup.isConfirmed) return;
+    }
+
+    setConvertingQtId(qt.id);
+    try {
+      const jobId = makeDocId('job');
+      const jobNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'JOB');
+      const hasBodyOrPaint = qt.items.some((i) => i.category === 'labor_body' || i.category === 'labor_paint' || i.category === 'paint_material');
+      await createAuditDoc('job_orders', jobId, orgId, branchId, userProfile.id, {
+        jobNumber,
+        quotationId: qt.id,
+        customerId: qt.customerId,
+        customerName: qt.customerName,
+        vehicleId: qt.vehicleId,
+        plateNumber: qt.plateNumber,
+        vehicleSummary: qt.vehicleSummary,
+        repairType: hasBodyOrPaint ? 'body_paint' : 'engine',
+        urgency: 'normal',
+        workflowStep: 'approved',
+        completedSteps: ['appointment', 'checkin', 'damage_inspect', 'estimating', 'approved'],
+        progressPercent: 25,
+        startDate: todayBangkokISO(),
+        dueDate: qt.validUntil || todayBangkokISO(),
+        standardHours: 8,
+        actualHours: 0,
+        estimatedRevenueSatang: qt.subtotalSatang,
+        actualRevenueSatang: qt.subtotalSatang,
+        estimatedCostSatang: qt.totalCostSatang,
+        partsCostSatang: 0,
+        paintCostSatang: 0,
+        laborCostSatang: 0,
+        subcontractCostSatang: 0,
+        reworkCostSatang: 0,
+        qcPassed: false,
+        repairSummary: qt.items.map((i) => i.description).join(', '),
+        searchNormalized: normalizeThaiSearch(jobNumber, qt.plateNumber, qt.customerName),
+      });
+      await updateAuditDoc('quotations', qt.id, userProfile.id, { convertedJobId: jobId });
+      await Swal.fire({ icon: 'success', title: 'เปิดใบสั่งซ่อมเรียบร้อย', text: `เลขที่ใบงาน ${jobNumber}`, timer: 1800, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'เปิดใบสั่งซ่อมไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setConvertingQtId(null);
+    }
   };
 
   const handleSaveInsuranceCompany = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
-    await createAuditDoc('insurance_companies', makeDocId('ins_co'), orgId, branchId, userProfile.id, coForm);
-    setCoModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'เพิ่มบริษัทประกันภัยสำเร็จ', timer: 1300, showConfirmButton: false });
+    if (!userProfile || savingCo) return;
+    const normCode = coForm.code.trim().toUpperCase();
+    const normName = normalizeThaiSearch(coForm.name);
+    const dup = companiesState.data.find(
+      (c) =>
+        (normCode && c.code.trim().toUpperCase() === normCode) ||
+        (normName && normalizeThaiSearch(c.name) === normName),
+    );
+    if (dup) {
+      await Swal.fire({
+        icon: 'warning',
+        title: 'มีบริษัทประกันภัยนี้อยู่ในระบบแล้ว',
+        text: `${dup.code} · ${dup.name}`,
+      });
+      return;
+    }
+
+    setSavingCo(true);
+    try {
+      await createAuditDoc('insurance_companies', makeDocId('ins_co'), orgId, branchId, userProfile.id, {
+        ...coForm,
+        code: normCode || coForm.code.trim(),
+        name: coForm.name.trim(),
+      });
+      setCoModalOpen(false);
+      setCoForm({ code: '', name: '', contactName: '', phone: '', creditDays: 30 });
+      await Swal.fire({ icon: 'success', title: 'เพิ่มบริษัทประกันภัยสำเร็จ', timer: 1300, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'เพิ่มบริษัทประกันภัยไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingCo(false);
+    }
+  };
+
+  const openNewClaim = () => {
+    setEditingClaimId(null);
+    setClaimForm({
+      vehicleId: vehiclesState.data[0]?.id || '',
+      insuranceCompanyId: companiesState.data[0]?.id || '',
+      claimNumber: '',
+      policyNumber: '',
+      insuranceType: 'class_1',
+      incidentDate: todayBangkokISO(),
+      surveyorName: '',
+      officerName: '',
+      coordinatorPhone: '',
+      accidentDetails: '',
+      coverageBaht: 500000,
+      deductibleBaht: 0,
+      estimatedBaht: 0,
+    });
+    setInsModalOpen(true);
+  };
+
+  const openEditClaim = (clm: InsuranceClaim) => {
+    setEditingClaimId(clm.id);
+    setClaimForm({
+      vehicleId: clm.vehicleId,
+      insuranceCompanyId: clm.insuranceCompanyId,
+      claimNumber: clm.claimNumber,
+      policyNumber: clm.policyNumber || '',
+      insuranceType: clm.insuranceType || 'class_1',
+      incidentDate: clm.incidentDate || todayBangkokISO(),
+      surveyorName: clm.surveyorName || '',
+      officerName: clm.officerName || '',
+      coordinatorPhone: clm.coordinatorPhone || '',
+      accidentDetails: clm.accidentDetails || '',
+      coverageBaht: fromSatang(clm.coverageLimitSatang || 0),
+      deductibleBaht: fromSatang(clm.deductibleSatang || 0),
+      estimatedBaht: fromSatang(clm.estimatedSatang || 0),
+    });
+    setInsModalOpen(true);
   };
 
   const handleSaveClaim = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || savingClaim) return;
     const veh = vehiclesState.data.find((v) => v.id === claimForm.vehicleId);
     const co = companiesState.data.find((c) => c.id === claimForm.insuranceCompanyId);
     if (!veh || !co) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกรถยนต์และบริษัทประกันภัย' });
       return;
     }
-    const clmId = makeDocId('clm');
-    const claimNum = claimForm.claimNumber.trim() || (await generateDocumentNumber(orgId, branchId, userProfile.id, 'CLM'));
-    const estSatang = toSatang(claimForm.estimatedBaht);
-    await createAuditDoc('insurance_claims', clmId, orgId, branchId, userProfile.id, {
-      claimNumber: claimNum,
-      policyNumber: claimForm.policyNumber || veh.policyNumber || '-',
-      insuranceCompanyId: co.id,
-      insuranceCompanyName: co.name,
-      insuranceType: claimForm.insuranceType,
-      incidentDate: claimForm.incidentDate,
-      reportedDate: todayBangkokISO(),
-      surveyorName: claimForm.surveyorName,
-      officerName: claimForm.officerName,
-      coordinatorPhone: claimForm.coordinatorPhone,
-      accidentDetails: claimForm.accidentDetails,
-      coverageLimitSatang: toSatang(claimForm.coverageBaht),
-      deductibleSatang: toSatang(claimForm.deductibleBaht),
-      estimatedSatang: estSatang,
-      approvedSatang: 0,
-      customerExcessSatang: 0,
-      billedSatang: 0,
-      receivableSatang: estSatang,
-      paidSatang: 0,
-      customerId: veh.customerId,
-      customerName: veh.customerName,
-      vehicleId: veh.id,
-      plateNumber: veh.plateNumber,
-      stage: 'reported' as ClaimStage,
-      searchNormalized: normalizeThaiSearch(claimNum, veh.plateNumber, veh.customerName, co.name),
+
+    const inputClaimNo = claimForm.claimNumber.trim();
+    if (inputClaimNo) {
+      const dupClaimNo = claimsState.data.find(
+        (c) => c.id !== editingClaimId && c.claimNumber.trim().toUpperCase() === inputClaimNo.toUpperCase(),
+      );
+      if (dupClaimNo) {
+        await Swal.fire({
+          icon: 'warning',
+          title: 'เลขที่ใบเคลมซ้ำในระบบ',
+          text: `พบเลขที่เคลม ${dupClaimNo.claimNumber} (${dupClaimNo.plateNumber}) อยู่แล้ว`,
+        });
+        return;
+      }
+    }
+
+    if (!editingClaimId) {
+      const sameDayClaim = claimsState.data.find(
+        (c) =>
+          c.vehicleId === veh.id &&
+          c.incidentDate === claimForm.incidentDate &&
+          c.stage !== 'closed',
+      );
+      if (sameDayClaim) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบใบเคลมของรถคันนี้ในวันเกิดเหตุเดียวกัน',
+          text: `รถทะเบียน ${veh.plateNumber} มีใบเคลม ${sameDayClaim.claimNumber} (${sameDayClaim.insuranceCompanyName}) ต้องการบันทึกเพิ่มใช่หรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'บันทึกเพิ่ม',
+          cancelButtonText: 'ยกเลิก',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
+    setSavingClaim(true);
+    try {
+      const estSatang = toSatang(claimForm.estimatedBaht);
+      if (editingClaimId) {
+        const existing = claimsState.data.find((c) => c.id === editingClaimId);
+        const claimNum = inputClaimNo || existing?.claimNumber || '';
+        const paidSatang = existing?.paidSatang || 0;
+        const approvedSatang = existing?.approvedSatang || 0;
+        const receivableSatang = Math.max(0, (approvedSatang || estSatang) - paidSatang);
+        await updateAuditDoc('insurance_claims', editingClaimId, userProfile.id, {
+          claimNumber: claimNum,
+          policyNumber: claimForm.policyNumber || veh.policyNumber || '-',
+          insuranceCompanyId: co.id,
+          insuranceCompanyName: co.name,
+          insuranceType: claimForm.insuranceType,
+          incidentDate: claimForm.incidentDate,
+          surveyorName: claimForm.surveyorName,
+          officerName: claimForm.officerName,
+          coordinatorPhone: claimForm.coordinatorPhone,
+          accidentDetails: claimForm.accidentDetails,
+          coverageLimitSatang: toSatang(claimForm.coverageBaht),
+          deductibleSatang: toSatang(claimForm.deductibleBaht),
+          estimatedSatang: estSatang,
+          receivableSatang,
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          searchNormalized: normalizeThaiSearch(claimNum, veh.plateNumber, veh.customerName, co.name),
+        });
+        setInsModalOpen(false);
+        setEditingClaimId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขใบเคลมสำเร็จ', text: claimNum, timer: 1400, showConfirmButton: false });
+      } else {
+        const clmId = makeDocId('clm');
+        const claimNum = inputClaimNo || (await generateDocumentNumber(orgId, branchId, userProfile.id, 'CLM'));
+        await createAuditDoc('insurance_claims', clmId, orgId, branchId, userProfile.id, {
+          claimNumber: claimNum,
+          policyNumber: claimForm.policyNumber || veh.policyNumber || '-',
+          insuranceCompanyId: co.id,
+          insuranceCompanyName: co.name,
+          insuranceType: claimForm.insuranceType,
+          incidentDate: claimForm.incidentDate,
+          reportedDate: todayBangkokISO(),
+          surveyorName: claimForm.surveyorName,
+          officerName: claimForm.officerName,
+          coordinatorPhone: claimForm.coordinatorPhone,
+          accidentDetails: claimForm.accidentDetails,
+          coverageLimitSatang: toSatang(claimForm.coverageBaht),
+          deductibleSatang: toSatang(claimForm.deductibleBaht),
+          estimatedSatang: estSatang,
+          approvedSatang: 0,
+          customerExcessSatang: 0,
+          billedSatang: 0,
+          receivableSatang: estSatang,
+          paidSatang: 0,
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          stage: 'reported' as ClaimStage,
+          searchNormalized: normalizeThaiSearch(claimNum, veh.plateNumber, veh.customerName, co.name),
+        });
+        setInsModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'บันทึกใบเคลมสำเร็จ', text: claimNum, timer: 1400, showConfirmButton: false });
+      }
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'บันทึกใบเคลมไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setSavingClaim(false);
+    }
+  };
+
+  const handleDeleteClaim = async (clm: InsuranceClaim) => {
+    if (!userProfile) return;
+    const res = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบใบเคลม ${clm.claimNumber}?`,
+      text: `${clm.plateNumber} · ${clm.insuranceCompanyName}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบใบเคลม',
+      cancelButtonText: 'ยกเลิก',
     });
-    setInsModalOpen(false);
-    await Swal.fire({ icon: 'success', title: 'บันทึกใบเคลมสำเร็จ', text: claimNum, timer: 1400, showConfirmButton: false });
+    if (!res.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('insurance_claims', clm.id, orgId, branchId, userProfile.id, `ลบใบเคลม ${clm.claimNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบใบเคลมเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'ลบใบเคลมไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    }
   };
 
   const advanceClaimStage = async (claim: InsuranceClaim) => {
-    if (!userProfile) return;
+    if (!userProfile || advancingClaimId) return;
     const idx = CLAIM_STAGES.findIndex((s) => s.key === claim.stage);
     if (idx < 0 || idx >= CLAIM_STAGES.length - 1) return;
     const next = CLAIM_STAGES[idx + 1];
@@ -291,7 +649,18 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
       extraUpdates = { ...extraUpdates, status: 'closed' };
     }
 
-    await updateAuditDoc('insurance_claims', claim.id, userProfile.id, extraUpdates);
+    setAdvancingClaimId(claim.id);
+    try {
+      await updateAuditDoc('insurance_claims', claim.id, userProfile.id, extraUpdates);
+    } catch (err) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'อัปเดตสถานะเคลมไม่สำเร็จ',
+        text: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+      });
+    } finally {
+      setAdvancingClaimId(null);
+    }
   };
 
   const state = mode === 'quotations' ? quotationsState : claimsState;
@@ -305,10 +674,7 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
           <div className="text-xs text-slate-500">ใบเสนอราคาทั้งหมด {quotationsState.data.length} ฉบับ</div>
           {can('quotations', 'create') && (
             <button
-              onClick={() => {
-                setQtVehicleId(vehiclesState.data[0]?.id || '');
-                setQtModalOpen(true);
-              }}
+              onClick={openNewQuotation}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
             >
               <Plus className="h-4 w-4" />
@@ -321,8 +687,8 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
           <EmptyState
             title="ยังไม่มีใบเสนอราคา"
             description="สร้างใบประเมินราคาค่าแรง ค่าอะไหล่ ค่าทำสี พร้อมคำนวณ VAT อัตโนมัติและแปลงเป็นใบสั่งซ่อมในคลิกเดียว"
-            actionLabel="สร้างใบเสนอราคาแรก"
-            onAction={() => setQtModalOpen(true)}
+            actionLabel={can('quotations', 'create') ? 'สร้างใบเสนอราคาแรก' : undefined}
+            onAction={openNewQuotation}
           />
         ) : (
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
@@ -355,7 +721,7 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-2">
+                      <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                         {qt.status !== 'approved' && (
                           <button
                             onClick={() => {
@@ -369,11 +735,12 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
                         )}
                         {qt.status === 'approved' && !qt.convertedJobId && (
                           <button
+                            disabled={convertingQtId === qt.id}
                             onClick={() => void handleConvertToJobOrder(qt)}
-                            className="inline-flex items-center gap-1 rounded bg-[#2563EB] px-2.5 py-1 text-white"
+                            className="inline-flex items-center gap-1 rounded bg-[#2563EB] px-2.5 py-1 text-white disabled:opacity-50"
                           >
                             <ArrowRightCircle className="h-3.5 w-3.5" />
-                            เปิดใบสั่งซ่อม
+                            {convertingQtId === qt.id ? 'กำลังสร้าง...' : 'เปิดใบสั่งซ่อม'}
                           </button>
                         )}
                         <button
@@ -412,6 +779,24 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
                         >
                           <Printer className="h-4 w-4" />
                         </button>
+                        {can('quotations', 'edit') && (
+                          <button
+                            type="button"
+                            onClick={() => openEditQuotation(qt)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> แก้ไข
+                          </button>
+                        )}
+                        {can('quotations', 'delete') && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteQuotation(qt)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-2 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> ลบ
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -421,13 +806,13 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
           </div>
         )}
 
-        {/* Create Quotation Modal */}
+        {/* Create / Edit Quotation Modal */}
         {qtModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
             <div className="w-full max-w-4xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 my-auto max-h-[92vh] overflow-y-auto">
               <h3 className="text-base font-bold mb-4 flex items-center gap-2">
                 <FileSpreadsheet className="h-5 w-5 text-[#2563EB]" />
-                สร้างใบประเมินราคา / ใบเสนอราคา
+                {editingQtId ? 'แก้ไขใบประเมินราคา / ใบเสนอราคา' : 'สร้างใบประเมินราคา / ใบเสนอราคา'}
               </h3>
               <form onSubmit={handleSaveQuotation} className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -550,7 +935,9 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
 
                 <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                   <button type="button" onClick={() => setQtModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                  <button type="submit" className="rounded-lg bg-[#2563EB] px-5 py-2 font-semibold text-white">บันทึกใบเสนอราคา</button>
+                  <button type="submit" disabled={savingQt} className="rounded-lg bg-[#2563EB] px-5 py-2 font-semibold text-white disabled:opacity-50">
+                    {savingQt ? 'กำลังบันทึก...' : editingQtId ? 'บันทึกการแก้ไข' : 'บันทึกใบเสนอราคา'}
+                  </button>
                 </div>
               </form>
             </div>
@@ -568,7 +955,9 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
               <SignaturePad label="ลายเซ็นลูกค้ายืนยันอนุมัติซ่อม" value={customerSig} onChange={setCustomerSig} />
               <div className="flex justify-end gap-2">
                 <button onClick={() => setApprovalModalQt(null)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs">ยกเลิก</button>
-                <button onClick={() => void handleApproveQuotation()} className="rounded-lg bg-[#22C55E] px-4 py-2 text-xs font-semibold text-white">ยืนยันอนุมัติ</button>
+                <button disabled={savingApprove} onClick={() => void handleApproveQuotation()} className="rounded-lg bg-[#22C55E] px-4 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                  {savingApprove ? 'กำลังบันทึก...' : 'ยืนยันอนุมัติ'}
+                </button>
               </div>
             </div>
           </div>
@@ -595,14 +984,7 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
           </button>
           {can('insurance', 'create') && (
             <button
-              onClick={() => {
-                setClaimForm((f) => ({
-                  ...f,
-                  vehicleId: vehiclesState.data[0]?.id || '',
-                  insuranceCompanyId: companiesState.data[0]?.id || '',
-                }));
-                setInsModalOpen(true);
-              }}
+              onClick={openNewClaim}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white"
             >
               <Plus className="h-4 w-4" />
@@ -616,8 +998,8 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
         <EmptyState
           title="ยังไม่มีรายการเคลมประกันภัย"
           description="เพิ่มบริษัทประกันภัยและเปิดงานเคลม เพื่อติดตามสถานะตั้งแต่แจ้งเคลม จนถึงวางบิลและรับเงินครบ"
-          actionLabel="เปิดงานเคลมประกัน"
-          onAction={() => setInsModalOpen(true)}
+          actionLabel={can('insurance', 'create') ? 'เปิดงานเคลมประกัน' : undefined}
+          onAction={openNewClaim}
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -625,7 +1007,7 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
             const stageObj = CLAIM_STAGES.find((s) => s.key === clm.stage);
             return (
               <div key={clm.id} className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-                <div className="flex items-start justify-between">
+                <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs font-mono font-semibold text-[#2563EB]">{clm.claimNumber} · กรมธรรม์ {clm.policyNumber}</div>
                     <div className="text-sm font-bold">{clm.plateNumber} · {clm.customerName}</div>
@@ -647,16 +1029,37 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
                     <div className="font-semibold tabular-nums text-[#EF4444]">{formatTHB(clm.receivableSatang)}</div>
                   </div>
                 </div>
-                {clm.stage !== 'closed' && (
-                  <div className="flex justify-end">
-                    <button
-                      onClick={() => void advanceClaimStage(clm)}
-                      className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                    >
-                      เลื่อนขั้นตอนถัดไป
-                    </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-1.5">
+                    {can('insurance', 'edit') && (
+                      <button
+                        type="button"
+                        onClick={() => openEditClaim(clm)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-[#2563EB] hover:text-[#2563EB]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" /> แก้ไข
+                      </button>
+                    )}
+                    {can('insurance', 'delete') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteClaim(clm)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/60 px-2.5 py-1 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> ลบ
+                      </button>
+                    )}
                   </div>
-                )}
+                  {clm.stage !== 'closed' && (
+                    <button
+                      disabled={advancingClaimId === clm.id}
+                      onClick={() => void advanceClaimStage(clm)}
+                      className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {advancingClaimId === clm.id ? 'กำลังบันทึก...' : 'เลื่อนขั้นตอนถัดไป'}
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -676,20 +1079,22 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
               <input type="number" placeholder="เครดิตเทอม (วัน)" value={coForm.creditDays} onChange={(e) => setCoForm({ ...coForm, creditDays: Number(e.target.value) })} className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setCoModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium">บันทึก</button>
+                <button type="submit" disabled={savingCo} className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium disabled:opacity-50">
+                  {savingCo ? 'กำลังบันทึก...' : 'บันทึก'}
+                </button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Create Claim Modal */}
+      {/* Create / Edit Claim Modal */}
       {insModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
             <h3 className="text-base font-bold mb-4 flex items-center gap-2">
               <ShieldCheck className="h-5 w-5 text-[#2563EB]" />
-              เปิดใบเคลมประกันภัย
+              {editingClaimId ? 'แก้ไขใบเคลมประกันภัย' : 'เปิดใบเคลมประกันภัย'}
             </h3>
             <form onSubmit={handleSaveClaim} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -719,7 +1124,9 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
               <textarea rows={2} placeholder="รายละเอียดอุบัติเหตุ" value={claimForm.accidentDetails} onChange={(e) => setClaimForm({ ...claimForm, accidentDetails: e.target.value })} className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setInsModalOpen(false)} className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2">ยกเลิก</button>
-                <button type="submit" className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium">บันทึกใบเคลม</button>
+                <button type="submit" disabled={savingClaim} className="rounded-lg bg-[#2563EB] px-4 py-2 text-white font-medium disabled:opacity-50">
+                  {savingClaim ? 'กำลังบันทึก...' : editingClaimId ? 'บันทึกการแก้ไข' : 'บันทึกใบเคลม'}
+                </button>
               </div>
             </form>
           </div>
@@ -728,3 +1135,4 @@ export const QuotationsInsuranceModule: React.FC<{ mode: 'quotations' | 'insuran
     </div>
   );
 };
+

@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import Swal from 'sweetalert2';
-import { Calendar, Plus, Printer, Camera, CarFront, CheckCircle2 } from 'lucide-react';
+import { Calendar, Plus, Printer, Camera, CarFront, CheckCircle2, Edit3, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import {
   APPOINTMENT_TYPE_LABELS,
   CHECKIN_CHECKLIST_ITEMS,
+  DEFAULT_BRANCH_ID,
+  DEFAULT_ORG_ID,
   PHOTO_CATEGORY_LABELS,
 } from '../lib/constants';
 import { formatThaiDate, normalizeThaiSearch, todayBangkokISO } from '../lib/formatters';
@@ -13,6 +15,7 @@ import {
   createAuditDoc,
   generateDocumentNumber,
   makeDocId,
+  softDeleteAuditDoc,
   updateAuditDoc,
   uploadGaragePhoto,
 } from '../services/firestoreService';
@@ -35,8 +38,8 @@ import { BeforeAfterSlider } from '../components/common/BeforeAfterSlider';
 
 export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'checkins' }> = ({ mode }) => {
   const { userProfile, activeBranchId, can, settings } = useAuth();
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
   const calendar = settings?.dateCalendar || 'BE';
 
   const appointmentsState = useFirestoreCollection<Appointment>('appointments', { realtime: true });
@@ -50,6 +53,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
   const [apptView, setApptView] = useState<'day' | 'week' | 'month'>('week');
   const [apptDate, setApptDate] = useState<string>(todayBangkokISO());
   const [apptModalOpen, setApptModalOpen] = useState(false);
+  const [editingApptId, setEditingApptId] = useState<string | null>(null);
   const [apptForm, setApptForm] = useState({
     vehicleId: '',
     appointmentType: 'checkin_repair' as AppointmentType,
@@ -62,6 +66,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
 
   // Check-in states
   const [checkinModalOpen, setCheckinModalOpen] = useState(false);
+  const [editingCheckinId, setEditingCheckinId] = useState<string | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [mileage, setMileage] = useState('0');
   const [fuelLevel, setFuelLevel] = useState<VehicleCheckin['fuelLevel']>('1/2');
@@ -101,9 +106,37 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
     });
   }, [appointmentsState.data, apptView, apptDate]);
 
+  const openNewAppointment = () => {
+    setEditingApptId(null);
+    setApptForm({
+      vehicleId: vehiclesState.data[0]?.id || '',
+      appointmentType: 'checkin_repair',
+      scheduledDate: todayBangkokISO(),
+      startTime: '09:00',
+      durationMinutes: 60,
+      bayId: baysState.data[0]?.id || 'bay_01',
+      description: '',
+    });
+    setApptModalOpen(true);
+  };
+
+  const openEditAppointment = (a: Appointment) => {
+    setEditingApptId(a.id);
+    setApptForm({
+      vehicleId: a.vehicleId,
+      appointmentType: a.appointmentType,
+      scheduledDate: a.scheduledDate,
+      startTime: a.startTime,
+      durationMinutes: a.durationMinutes,
+      bayId: a.bayId,
+      description: a.description || '',
+    });
+    setApptModalOpen(true);
+  };
+
   const handleSaveAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || saving) return;
     const veh = vehiclesState.data.find((v) => v.id === apptForm.vehicleId);
     if (!veh) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกรถยนต์' });
@@ -118,6 +151,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
     const newStart = toMins(apptForm.startTime);
     const newEnd = newStart + apptForm.durationMinutes;
     const conflict = appointmentsState.data.find((a) => {
+      if (a.id === editingApptId) return false;
       if (a.scheduledDate !== apptForm.scheduledDate || a.bayId !== apptForm.bayId || a.status === 'cancelled') {
         return false;
       }
@@ -135,30 +169,68 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
       return;
     }
 
+    if (!editingApptId) {
+      const sameDayVehAppt = appointmentsState.data.find(
+        (a) => a.vehicleId === veh.id && a.scheduledDate === apptForm.scheduledDate && a.status === 'active',
+      );
+      if (sameDayVehAppt) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'รถคันนี้มีนัดหมายในวันที่เลือกแล้ว',
+          text: `พบคิว ${sameDayVehAppt.appointmentCode} (${sameDayVehAppt.plateNumber}) เวลา ${sameDayVehAppt.startTime} ต้องการสร้างคิวซ้ำเพิ่มหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'ยืนยันสร้างเพิ่ม',
+          cancelButtonText: 'ยกเลิก (ป้องกันซ้ำ)',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
     setSaving(true);
     try {
-      const apptId = makeDocId('apt');
-      const code = await generateDocumentNumber(orgId, branchId, userProfile.id, 'APT');
       const bay = baysState.data.find((b) => b.id === apptForm.bayId);
-      await createAuditDoc('appointments', apptId, orgId, branchId, userProfile.id, {
-        appointmentCode: code,
-        customerId: veh.customerId,
-        customerName: veh.customerName,
-        vehicleId: veh.id,
-        plateNumber: veh.plateNumber,
-        appointmentType: apptForm.appointmentType,
-        scheduledDate: apptForm.scheduledDate,
-        startTime: apptForm.startTime,
-        durationMinutes: apptForm.durationMinutes,
-        bayId: apptForm.bayId,
-        bayName: bay?.name || apptForm.bayId,
-        assigneeId: userProfile.id,
-        assigneeName: userProfile.displayName,
-        description: apptForm.description,
-        searchNormalized: normalizeThaiSearch(code, veh.plateNumber, veh.customerName),
-      });
-      setApptModalOpen(false);
-      await Swal.fire({ icon: 'success', title: 'บันทึกนัดหมายสำเร็จ', text: code, timer: 1500, showConfirmButton: false });
+      if (editingApptId) {
+        const existing = appointmentsState.data.find((a) => a.id === editingApptId);
+        await updateAuditDoc('appointments', editingApptId, userProfile.id, {
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          appointmentType: apptForm.appointmentType,
+          scheduledDate: apptForm.scheduledDate,
+          startTime: apptForm.startTime,
+          durationMinutes: apptForm.durationMinutes,
+          bayId: apptForm.bayId,
+          bayName: bay?.name || apptForm.bayId,
+          description: apptForm.description,
+          searchNormalized: normalizeThaiSearch(existing?.appointmentCode || '', veh.plateNumber, veh.customerName),
+        });
+        setApptModalOpen(false);
+        setEditingApptId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขนัดหมายสำเร็จ', timer: 1400, showConfirmButton: false });
+      } else {
+        const apptId = makeDocId('apt');
+        const code = await generateDocumentNumber(orgId, branchId, userProfile.id, 'APT');
+        await createAuditDoc('appointments', apptId, orgId, branchId, userProfile.id, {
+          appointmentCode: code,
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          appointmentType: apptForm.appointmentType,
+          scheduledDate: apptForm.scheduledDate,
+          startTime: apptForm.startTime,
+          durationMinutes: apptForm.durationMinutes,
+          bayId: apptForm.bayId,
+          bayName: bay?.name || apptForm.bayId,
+          assigneeId: userProfile.id,
+          assigneeName: userProfile.displayName,
+          description: apptForm.description,
+          searchNormalized: normalizeThaiSearch(code, veh.plateNumber, veh.customerName),
+        });
+        setApptModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'บันทึกนัดหมายสำเร็จ', text: code, timer: 1500, showConfirmButton: false });
+      }
     } catch (err) {
       await Swal.fire({ icon: 'error', title: 'เกิดข้อผิดพลาด', text: err instanceof Error ? err.message : '' });
     } finally {
@@ -166,72 +238,204 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
     }
   };
 
+  const handleDeleteAppointment = async (a: Appointment) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบนัดหมาย ${a.appointmentCode}?`,
+      text: `${a.plateNumber} · ${a.customerName}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบนัดหมาย',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('appointments', a.id, orgId, branchId, userProfile.id, `ลบนัดหมาย ${a.appointmentCode}`);
+      await Swal.fire({ icon: 'success', title: 'ลบนัดหมายเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'ลบนัดหมายไม่สำเร็จ', text: err instanceof Error ? err.message : '' });
+    }
+  };
+
+  const openNewCheckin = () => {
+    const firstV = vehiclesState.data[0];
+    setEditingCheckinId(null);
+    setSelectedVehicleId(firstV?.id || '');
+    setMileage(String(firstV?.mileage || 0));
+    setFuelLevel('1/2');
+    setSymptoms('');
+    setDamageSummary('');
+    setRepairCategory('body_paint');
+    setPaymentType('cash');
+    setExpectedFinishDate(todayBangkokISO());
+    setUrgency('normal');
+    setParkingBay('BAY-01');
+    setValuables('');
+    setChecklist(CHECKIN_CHECKLIST_ITEMS.map((c) => ({ key: c.key, label: c.label, condition: 'normal' })));
+    setDamageMarkers([]);
+    setCustomerSig('');
+    setStaffSig('');
+    setCheckinModalOpen(true);
+  };
+
+  const openEditCheckin = (chk: VehicleCheckin) => {
+    setEditingCheckinId(chk.id);
+    setSelectedVehicleId(chk.vehicleId);
+    setMileage(String(chk.mileage || 0));
+    setFuelLevel(chk.fuelLevel || '1/2');
+    setSymptoms(chk.symptoms || '');
+    setDamageSummary(chk.damageSummary || '');
+    setRepairCategory(chk.repairCategory || 'body_paint');
+    setPaymentType(chk.paymentType || 'cash');
+    setExpectedFinishDate(chk.expectedFinishDate || todayBangkokISO());
+    setUrgency(chk.urgency || 'normal');
+    setParkingBay(chk.parkingBay || 'BAY-01');
+    setValuables(chk.customerValuables || '');
+    setChecklist(
+      chk.checklist?.length
+        ? chk.checklist
+        : CHECKIN_CHECKLIST_ITEMS.map((c) => ({ key: c.key, label: c.label, condition: 'normal' })),
+    );
+    setDamageMarkers([]);
+    setCustomerSig(chk.customerSignature || '');
+    setStaffSig(chk.staffSignature || '');
+    setCheckinModalOpen(true);
+  };
+
   const handleSaveCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userProfile) return;
+    if (!userProfile || saving) return;
     const veh = vehiclesState.data.find((v) => v.id === selectedVehicleId);
     if (!veh) {
       await Swal.fire({ icon: 'warning', title: 'กรุณาเลือกรถยนต์' });
       return;
     }
+
+    if (!editingCheckinId) {
+      const todayIso = todayBangkokISO();
+      const dupCheckin = checkinsState.data.find(
+        (c) => c.vehicleId === veh.id && String(c.checkinAt).slice(0, 10) === todayIso,
+      );
+      if (dupCheckin) {
+        const confirmDup = await Swal.fire({
+          icon: 'warning',
+          title: 'พบใบรับรถของรถคันนี้ในวันนี้แล้ว',
+          text: `พบเลขที่ ${dupCheckin.checkinNumber} (${dupCheckin.plateNumber}) ต้องการเปิดใบรับรถซ้ำเพิ่มหรือไม่?`,
+          showCancelButton: true,
+          confirmButtonText: 'ยืนยันสร้างเพิ่ม',
+          cancelButtonText: 'ยกเลิก (ป้องกันซ้ำ)',
+        });
+        if (!confirmDup.isConfirmed) return;
+      }
+    }
+
     setSaving(true);
     try {
-      const checkinId = makeDocId('chk');
-      const checkinNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'CHK');
       const mileageNum = Number(mileage) || veh.mileage;
-
-      await createAuditDoc('vehicle_checkins', checkinId, orgId, branchId, userProfile.id, {
-        checkinNumber,
-        checkinAt: new Date().toISOString(),
-        customerId: veh.customerId,
-        customerName: veh.customerName,
-        vehicleId: veh.id,
-        plateNumber: veh.plateNumber,
-        vehicleSummary: `${veh.brand} ${veh.model} (${veh.colorName})`,
-        mileage: mileageNum,
-        fuelLevel,
-        symptoms,
-        damageSummary,
-        repairCategory,
-        paymentType,
-        advisorId: userProfile.id,
-        advisorName: userProfile.displayName,
-        expectedFinishDate,
-        urgency,
-        parkingBay,
-        checklist,
-        customerValuables: valuables,
-        customerSignature: customerSig,
-        staffSignature: staffSig,
-        searchNormalized: normalizeThaiSearch(checkinNumber, veh.plateNumber, veh.customerName, symptoms),
-      });
-
-      // Save interactive damage coordinates
-      if (damageMarkers.length > 0) {
-        await createAuditDoc('damage_reports', makeDocId('dmg'), orgId, branchId, userProfile.id, {
-          checkinId,
+      if (editingCheckinId) {
+        const existing = checkinsState.data.find((c) => c.id === editingCheckinId);
+        await updateAuditDoc('vehicle_checkins', editingCheckinId, userProfile.id, {
+          customerId: veh.customerId,
+          customerName: veh.customerName,
           vehicleId: veh.id,
           plateNumber: veh.plateNumber,
-          markers: damageMarkers,
+          vehicleSummary: `${veh.brand} ${veh.model} (${veh.colorName})`,
+          mileage: mileageNum,
+          fuelLevel,
+          symptoms,
+          damageSummary,
+          repairCategory,
+          paymentType,
+          expectedFinishDate,
+          urgency,
+          parkingBay,
+          checklist,
+          customerValuables: valuables,
+          customerSignature: customerSig,
+          staffSignature: staffSig,
+          searchNormalized: normalizeThaiSearch(existing?.checkinNumber || '', veh.plateNumber, veh.customerName, symptoms),
         });
+        setCheckinModalOpen(false);
+        setEditingCheckinId(null);
+        await Swal.fire({ icon: 'success', title: 'แก้ไขใบรับรถเข้าซ่อมสำเร็จ', timer: 1400, showConfirmButton: false });
+      } else {
+        const checkinId = makeDocId('chk');
+        const checkinNumber = await generateDocumentNumber(orgId, branchId, userProfile.id, 'CHK');
+
+        await createAuditDoc('vehicle_checkins', checkinId, orgId, branchId, userProfile.id, {
+          checkinNumber,
+          checkinAt: new Date().toISOString(),
+          customerId: veh.customerId,
+          customerName: veh.customerName,
+          vehicleId: veh.id,
+          plateNumber: veh.plateNumber,
+          vehicleSummary: `${veh.brand} ${veh.model} (${veh.colorName})`,
+          mileage: mileageNum,
+          fuelLevel,
+          symptoms,
+          damageSummary,
+          repairCategory,
+          paymentType,
+          advisorId: userProfile.id,
+          advisorName: userProfile.displayName,
+          expectedFinishDate,
+          urgency,
+          parkingBay,
+          checklist,
+          customerValuables: valuables,
+          customerSignature: customerSig,
+          staffSignature: staffSig,
+          searchNormalized: normalizeThaiSearch(checkinNumber, veh.plateNumber, veh.customerName, symptoms),
+        });
+
+        // Save interactive damage coordinates
+        if (damageMarkers.length > 0) {
+          await createAuditDoc('damage_reports', makeDocId('dmg'), orgId, branchId, userProfile.id, {
+            checkinId,
+            vehicleId: veh.id,
+            plateNumber: veh.plateNumber,
+            markers: damageMarkers,
+          });
+        }
+
+        // Append mileage log on vehicle
+        const nextHist = [
+          ...(veh.mileageHistory || []),
+          { mileage: mileageNum, recordedAt: new Date().toISOString(), note: `รับรถ ${checkinNumber}` },
+        ].slice(-30);
+        await updateAuditDoc('vehicles', veh.id, userProfile.id, {
+          mileage: mileageNum,
+          mileageHistory: nextHist,
+        });
+
+        setCheckinModalOpen(false);
+        await Swal.fire({ icon: 'success', title: 'รับรถเข้าซ่อมสำเร็จ', text: `เลขที่ ${checkinNumber}`, timer: 1600, showConfirmButton: false });
       }
-
-      // Append mileage log on vehicle
-      const nextHist = [
-        ...(veh.mileageHistory || []),
-        { mileage: mileageNum, recordedAt: new Date().toISOString(), note: `รับรถ ${checkinNumber}` },
-      ].slice(-30);
-      await updateAuditDoc('vehicles', veh.id, userProfile.id, {
-        mileage: mileageNum,
-        mileageHistory: nextHist,
-      });
-
-      setCheckinModalOpen(false);
-      await Swal.fire({ icon: 'success', title: 'รับรถเข้าซ่อมสำเร็จ', text: `เลขที่ ${checkinNumber}`, timer: 1600, showConfirmButton: false });
     } catch (err) {
       await Swal.fire({ icon: 'error', title: 'ไม่สามารถรับรถได้', text: err instanceof Error ? err.message : '' });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteCheckin = async (chk: VehicleCheckin) => {
+    if (!userProfile) return;
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `ยืนยันการลบใบรับรถ ${chk.checkinNumber}?`,
+      text: `${chk.plateNumber} · ${chk.customerName}`,
+      showCancelButton: true,
+      confirmButtonColor: '#EF4444',
+      confirmButtonText: 'ลบใบรับรถ',
+      cancelButtonText: 'ยกเลิก',
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      await softDeleteAuditDoc('vehicle_checkins', chk.id, orgId, branchId, userProfile.id, `ลบใบรับรถ ${chk.checkinNumber}`);
+      await Swal.fire({ icon: 'success', title: 'ลบใบรับรถเรียบร้อย', timer: 1200, showConfirmButton: false });
+    } catch (err) {
+      await Swal.fire({ icon: 'error', title: 'ลบใบรับรถไม่สำเร็จ', text: err instanceof Error ? err.message : '' });
     }
   };
 
@@ -343,10 +547,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
             </span>
             {can('appointments', 'create') && (
               <button
-                onClick={() => {
-                  setApptForm((f) => ({ ...f, vehicleId: vehiclesState.data[0]?.id || '' }));
-                  setApptModalOpen(true);
-                }}
+                onClick={openNewAppointment}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
               >
                 <Plus className="h-4 w-4" />
@@ -361,7 +562,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
             title="ไม่มีรายการนัดหมายในช่วงเวลานี้"
             description="สร้างนัดหมายรับรถ ประเมินราคา หรือทำสี พร้อมป้องกันการจองช่องซ่อมซ้ำอัตโนมัติ"
             actionLabel="จองคิวนัดหมายใหม่"
-            onAction={() => setApptModalOpen(true)}
+            onAction={openNewAppointment}
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -376,17 +577,37 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
                   {APPOINTMENT_TYPE_LABELS[a.appointmentType]} · {a.bayName} ({a.durationMinutes} นาที)
                 </div>
                 {a.description && <p className="text-xs text-slate-500">{a.description}</p>}
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-slate-400">ผู้รับผิดชอบ: {a.assigneeName || '-'}</span>
-                  {a.status === 'active' && (
-                    <button
-                      onClick={() => void updateAuditDoc('appointments', a.id, userProfile!.id, { status: 'completed' })}
-                      className="inline-flex items-center gap-1 text-[#22C55E] font-medium hover:underline"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      เช็กอินมาตามนัด
-                    </button>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {a.status === 'active' && (
+                      <button
+                        onClick={() => void updateAuditDoc('appointments', a.id, userProfile!.id, { status: 'completed' })}
+                        className="inline-flex items-center gap-1 text-[#22C55E] font-medium hover:underline mr-1"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        เช็กอิน
+                      </button>
+                    )}
+                    {can('appointments', 'edit') && (
+                      <button
+                        type="button"
+                        onClick={() => openEditAppointment(a)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] font-medium hover:border-[#2563EB] hover:text-[#2563EB]"
+                      >
+                        <Edit3 className="h-3 w-3" /> แก้ไข
+                      </button>
+                    )}
+                    {can('appointments', 'delete') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteAppointment(a)}
+                        className="inline-flex items-center gap-1 rounded border border-red-200 dark:border-red-900/50 px-2 py-0.5 text-[11px] font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                      >
+                        <Trash2 className="h-3 w-3" /> ลบ
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}
@@ -398,7 +619,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
             <div className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
               <h3 className="text-base font-bold mb-4 flex items-center gap-2">
                 <Calendar className="h-5 w-5 text-[#2563EB]" />
-                สร้างนัดหมายและจองช่องซ่อม
+                {editingApptId ? 'แก้ไขนัดหมายและช่องซ่อม' : 'สร้างนัดหมายและจองช่องซ่อม'}
               </h3>
               <form onSubmit={handleSaveAppointment} className="space-y-3 text-xs">
                 <div>
@@ -501,13 +722,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
         </div>
         {can('checkins', 'create') && (
           <button
-            onClick={() => {
-              const firstV = vehiclesState.data[0];
-              setSelectedVehicleId(firstV?.id || '');
-              setMileage(String(firstV?.mileage || 0));
-              setDamageMarkers([]);
-              setCheckinModalOpen(true);
-            }}
+            onClick={openNewCheckin}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
           >
             <Plus className="h-4 w-4" />
@@ -521,7 +736,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
           title="ยังไม่มีใบรับรถเข้าซ่อม"
           description="บันทึกรับรถพร้อม 19 จุดตรวจสภาพ แผนผังระบุตำแหน่งความเสียหาย ลายเซ็น และภาพถ่ายจากกล้องมือถือ"
           actionLabel="สร้างใบรับรถใบแรก"
-          onAction={() => setCheckinModalOpen(true)}
+          onAction={openNewCheckin}
         />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -551,7 +766,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
                   <span className="text-slate-400">
                     รับรถเมื่อ {formatThaiDate(chk.checkinAt, calendar, true)} · รูปภาพ {jobPhotos.length} รูป
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       onClick={() => setPhotoCheckin(chk)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -566,6 +781,24 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
                       <Printer className="h-3.5 w-3.5" />
                       พิมพ์ใบรับรถ A4
                     </button>
+                    {can('checkins', 'edit') && (
+                      <button
+                        type="button"
+                        onClick={() => openEditCheckin(chk)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-medium hover:border-[#2563EB] hover:text-[#2563EB]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" /> แก้ไข
+                      </button>
+                    )}
+                    {can('checkins', 'delete') && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteCheckin(chk)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/50 px-2.5 py-1.5 font-medium text-[#EF4444] hover:bg-red-50 dark:hover:bg-red-950/30"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> ลบ
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -580,7 +813,7 @@ export const AppointmentsCheckinModule: React.FC<{ mode: 'appointments' | 'check
           <div className="w-full max-w-4xl rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 my-auto max-h-[92vh] overflow-y-auto">
             <h3 className="text-base font-bold mb-4 flex items-center gap-2">
               <CarFront className="h-5 w-5 text-[#2563EB]" />
-              แบบฟอร์มรับรถเข้าซ่อม (Vehicle Check-in & Interactive Damage Map)
+              {editingCheckinId ? 'แก้ไขใบรับรถเข้าซ่อม' : 'แบบฟอร์มรับรถเข้าซ่อม (Vehicle Check-in & Interactive Damage Map)'}
             </h3>
             <form onSubmit={handleSaveCheckin} className="space-y-5 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

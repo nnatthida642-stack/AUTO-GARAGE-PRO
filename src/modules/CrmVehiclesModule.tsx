@@ -15,6 +15,7 @@ import {
   updateAuditDoc,
 } from '../services/firestoreService';
 import { exportRowsToExcel, formatTHB, normalizeThaiSearch } from '../lib/formatters';
+import { DEFAULT_BRANCH_ID, DEFAULT_ORG_ID } from '../lib/constants';
 import type { Customer, FuelType, Vehicle, VehicleCategory } from '../types/garage';
 import { EmptyState, ErrorState, LoadingState } from '../components/common/StateViews';
 
@@ -93,8 +94,8 @@ export const CrmVehiclesModule: React.FC<{ mode: 'customers' | 'vehicles' }> = (
     );
   }, [vehiclesState.data, search]);
 
-  const orgId = userProfile?.organizationId || '';
-  const branchId = activeBranchId === 'all' ? 'branch_hq' : activeBranchId;
+  const orgId = userProfile?.organizationId || DEFAULT_ORG_ID;
+  const branchId = !activeBranchId || activeBranchId === 'all' ? DEFAULT_BRANCH_ID : activeBranchId;
 
   const openNewCustomer = () => {
     setEditingId(null);
@@ -207,12 +208,28 @@ export const CrmVehiclesModule: React.FC<{ mode: 'customers' | 'vehicles' }> = (
   };
 
   const onSubmitVehicle = async (values: VehicleForm) => {
-    if (!userProfile) return;
+    if (!userProfile || saving) return;
     const owner = customersState.data.find((c) => c.id === values.customerId);
     if (!owner) {
       await Swal.fire({ icon: 'warning', title: 'ไม่พบข้อมูลเจ้าของรถ' });
       return;
     }
+    const normPlate = normalizeThaiSearch(values.plateNumber).replace(/[\s-]+/g, '');
+    const dupVehicle = vehiclesState.data.find(
+      (v) => v.id !== editingId && normalizeThaiSearch(v.plateNumber).replace(/[\s-]+/g, '') === normPlate,
+    );
+    if (dupVehicle) {
+      const confirmDup = await Swal.fire({
+        icon: 'warning',
+        title: 'พบทะเบียนรถนี้ในระบบแล้ว',
+        text: `ทะเบียน ${dupVehicle.plateNumber} (${dupVehicle.brand} ${dupVehicle.model} · เจ้าของ: ${dupVehicle.customerName}) ต้องการบันทึกซ้ำใช่หรือไม่?`,
+        showCancelButton: true,
+        confirmButtonText: 'บันทึกเพิ่ม',
+        cancelButtonText: 'ยกเลิก',
+      });
+      if (!confirmDup.isConfirmed) return;
+    }
+
     setSaving(true);
     try {
       if (!editingId) {
