@@ -45,7 +45,7 @@ export const DEFAULT_NATCHAROENYONT_ISSUER = {
   issuerName: 'ห้างหุ้นส่วนจำกัด ณัฐเจริญยนต์ (สำนักงานใหญ่)',
   issuerAddress: '7/74 ตำบลบางพูด อำเภอปากเกร็ด จังหวัดนนทบุรี',
   issuerPhone: '080-786-7117',
-  issuerTaxId: '0123565004371',
+  issuerTaxId: '',
   bookNumber: '043',
 };
 
@@ -67,6 +67,8 @@ export const ThaiBillTemplate: React.FC<{
 }> = ({ bill, copyLabel, calendar = 'BE', minRows = 7 }) => {
   const titleText = BILLING_DOC_TYPE_LABELS[bill.docType] || 'บิลเงินสด';
   const showVatBreakdown = bill.vatMode !== 'none' || bill.vatSatang > 0 || bill.docType === 'tax_invoice' || bill.docType === 'receipt_tax_invoice';
+  const issuerTaxIdText = (bill.issuerTaxId || '').trim();
+  const showIssuerTaxId = bill.docType !== 'cash_bill' && issuerTaxIdText.length > 0;
   const blankRowCount = Math.max(0, minRows - bill.items.length);
 
   return (
@@ -108,12 +110,14 @@ export const ThaiBillTemplate: React.FC<{
           </span>
         </div>
 
-        <div className="flex items-baseline gap-2">
-          <span className="text-slate-700">เลขประจำตัวผู้เสียภาษี</span>
-          <span className="font-mono font-semibold text-slate-900 tracking-wide">
-            {bill.issuerTaxId || DEFAULT_NATCHAROENYONT_ISSUER.issuerTaxId}
-          </span>
-        </div>
+        {showIssuerTaxId && (
+          <div className="flex items-baseline gap-2">
+            <span className="text-slate-700">เลขประจำตัวผู้เสียภาษี</span>
+            <span className="font-mono font-semibold text-slate-900 tracking-wide">
+              {issuerTaxIdText}
+            </span>
+          </div>
+        )}
 
         <div className="flex items-baseline gap-2">
           <span className="text-slate-700">เลขที่</span>

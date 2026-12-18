@@ -111,6 +111,9 @@ export const BillingDocumentsModule: React.FC = () => {
 
   const handleSelectDocType = (nextType: BillingDocType) => {
     setDocType(nextType);
+    if (nextType === 'cash_bill' && issuerTaxId.trim() === '0123565004371') {
+      setIssuerTaxId('');
+    }
     const meta = DOC_TYPE_TABS.find((t) => t.key === nextType);
     if (meta) {
       setVatMode(meta.defaultVatMode);
@@ -123,7 +126,7 @@ export const BillingDocumentsModule: React.FC = () => {
     setIssuerName(DEFAULT_NATCHAROENYONT_ISSUER.issuerName);
     setIssuerAddress(DEFAULT_NATCHAROENYONT_ISSUER.issuerAddress);
     setIssuerPhone(DEFAULT_NATCHAROENYONT_ISSUER.issuerPhone);
-    setIssuerTaxId(DEFAULT_NATCHAROENYONT_ISSUER.issuerTaxId);
+    setIssuerTaxId('');
     setBookNumber('043');
     setInvoiceNumber('2102');
     setDocDate('2026-12-02');
@@ -242,7 +245,7 @@ export const BillingDocumentsModule: React.FC = () => {
       issuerName: issuerName.trim() || DEFAULT_NATCHAROENYONT_ISSUER.issuerName,
       issuerAddress: issuerAddress.trim() || DEFAULT_NATCHAROENYONT_ISSUER.issuerAddress,
       issuerPhone: issuerPhone.trim() || DEFAULT_NATCHAROENYONT_ISSUER.issuerPhone,
-      issuerTaxId: issuerTaxId.trim() || DEFAULT_NATCHAROENYONT_ISSUER.issuerTaxId,
+      issuerTaxId: docType === 'cash_bill' ? '' : issuerTaxId.trim(),
       customerName: customerName.trim(),
       customerAddress: customerAddress.trim(),
       customerTaxId: customerTaxId.trim(),
@@ -417,7 +420,7 @@ export const BillingDocumentsModule: React.FC = () => {
       issuerName: inv.issuerName || DEFAULT_NATCHAROENYONT_ISSUER.issuerName,
       issuerAddress: inv.issuerAddress || DEFAULT_NATCHAROENYONT_ISSUER.issuerAddress,
       issuerPhone: inv.issuerPhone || DEFAULT_NATCHAROENYONT_ISSUER.issuerPhone,
-      issuerTaxId: inv.issuerTaxId || DEFAULT_NATCHAROENYONT_ISSUER.issuerTaxId,
+      issuerTaxId: inv.docType === 'cash_bill' || inv.issuerTaxId === '0123565004371' ? '' : inv.issuerTaxId || '',
       customerName: inv.customerName,
       customerAddress: inv.customerAddress || '',
       customerTaxId: inv.customerTaxId || '',
@@ -679,7 +682,13 @@ export const BillingDocumentsModule: React.FC = () => {
                   <input value={issuerAddress} onChange={(e) => setIssuerAddress(e.target.value)} placeholder="ที่อยู่" className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5" />
                   <div className="grid grid-cols-2 gap-2">
                     <input value={issuerPhone} onChange={(e) => setIssuerPhone(e.target.value)} placeholder="เบอร์โทร" className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5" />
-                    <input value={issuerTaxId} onChange={(e) => setIssuerTaxId(e.target.value)} placeholder="เลขผู้เสียภาษี" className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono" />
+                    <input
+                      value={docType === 'cash_bill' ? '' : issuerTaxId}
+                      onChange={(e) => setIssuerTaxId(e.target.value)}
+                      disabled={docType === 'cash_bill'}
+                      placeholder={docType === 'cash_bill' ? 'ไม่แสดงเลขภาษีบนบิลเงินสด' : 'เลขผู้เสียภาษี (ถ้ามี)'}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono disabled:opacity-60 disabled:cursor-not-allowed"
+                    />
                   </div>
                 </div>
               </details>
